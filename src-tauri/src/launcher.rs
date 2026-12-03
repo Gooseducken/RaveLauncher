@@ -222,7 +222,7 @@ fn handle_lighty_event(app: &AppHandle, instance: &str, event: &Event) {
             emit_status(app, instance, "stopped", "Game exited", Some(1.0));
         }
         Event::Modloader(me) => {
-            let msg = format!("{me:?}");
+            let msg = format!("{me:?");
             emit_status(app, instance, "installing", msg, None);
         }
         _ => {
@@ -243,7 +243,7 @@ fn extract_mrpack_background(mrpack_path: &std::path::Path, hash: &str) -> Optio
     let mut target_idx = None;
     for i in 0..archive.len() {
         let name = match archive.by_index(i) {
-            Ok(f) => f.name().map(|n| n.to_string()).unwrap_or_default(),
+            Ok(f) => f.name().to_string(),
             Err(_) => continue,
         };
         let lower = name.to_lowercase();
@@ -310,18 +310,25 @@ fn read_mrpack_info(path: &std::path::Path) -> Result<MrpackInfo> {
 }
 
 async fn prepare_mrpack_url(url: &str) -> Result<(String, Option<tokio::sync::oneshot::Sender<()>>, std::path::PathBuf)> {
+    // Маркер cache-bust (rl=) не должен влиять на разрешение локальных путей
+    // и на ключи кэша: фронтенд запрашивает get_modpack_background с чистым
+    // download_url, поэтому всё ключуется по очищенному URL.
+    let base_url = strip_cache_bust(url);
+
     // For local files, serve via localhost so lighty's HTTP downloader can fetch them.
-    if let Ok(parsed) = url::Url::parse(url) {
+    if let Ok(parsed) = url::Url::parse(&base_url) {
         if parsed.scheme() == "file" {
             if let Ok(path) = parsed.to_file_path() {
+                ensure_background_extracted(&path, &simple_hash(&base_url));
                 let (serve_url, tx) = serve_local_file(&path).await?;
                 return Ok((serve_url, tx, path));
             }
         }
     }
-    if url.starts_with('/') {
-        let p = std::path::PathBuf::from(url);
+    if base_url.starts_with('/') {
+        let p = std::path::PathBuf::from(&base_url);
         if p.exists() {
+            ensure_background_extracted(&p, &simple_hash(&base_url));
             let (serve_url, tx) = serve_local_file(&p).await?;
             return Ok((serve_url, tx, p));
         }
@@ -332,19 +339,57 @@ async fn prepare_mrpack_url(url: &str) -> Result<(String, Option<tokio::sync::on
     let cache_dir = std::env::temp_dir().join("ravelauncher-mrpacks");
     tokio::fs::create_dir_all(&cache_dir).await.context("failed to create mrpack cache dir")?;
 
-    let hash = simple_hash(url);
+    let hash = simple_hash(&base_url);
     let file_path = cache_dir.join(format!("{hash}.mrpack"));
 
-    // Download if not cached or if URL has cache-bust marker
-    let force = url.contains("rl=");
+    // Re-download when the caller appended a cache-bust marker (modpack update),
+    // or when the file is not cached yet.
+    let force = url != base_url;
     if force || !file_path.exists() {
-        download_file_to(&url, &file_path).await.with_context(|| format!("failed to download mrpack: {url}"))?;
+        download_file_to(&base_url, &file_path)
+            .await
+            .with_context(|| format!("failed to download mrpack: {base_url}"))?;
     }
 
-    let _ = extract_mrpack_background(&file_path, &hash);
+    ensure_background_extracted(&file_path, &hash);
 
     let (serve_url, tx) = serve_local_file(&file_path).await?;
     Ok((serve_url, tx, file_path))
+}
+
+fn strip_cache_bust(url: &str) -> String {
+    // Remove the `rl=` query parameter we append on modpack updates,
+    // keeping all other parameters intact.
+    if let Ok(mut parsed) = url::Url::parse(url) {
+        let has_marker = parsed.query_pairs().any(|(k, _)| k == "rl");
+        if has_marker {
+            let kept: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| k != "rl")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            parsed.set_query(None);
+            if !kept.is_empty() {
+                {
+                    let mut qp = parsed.query_pairs_mut();
+                    for (k, v) in &kept {
+                        qp.append_pair(k, v);
+                    }
+                }
+            }
+            return parsed.to_string();
+        }
+    }
+    url.to_string()
+}
+
+fn ensure_background_extracted(mrpack_path: &std::path::Path, hash: &str) {
+    let cache_dir = std::env::temp_dir().join("ravelauncher-mrpacks");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let bg_path = cache_dir.join(format!("{hash}.background.png"));
+    if !bg_path.exists() {
+        let _ = extract_mrpack_background(mrpack_path, hash);
+    }
 }
 
 fn simple_hash(s: &str) -> String {
