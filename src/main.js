@@ -6,6 +6,12 @@
    (команда get_modpack_background, фолбэк — ./background.png).
    Дополнительно: панель "СТАТУС" видна только в dev-сборке
    (is_dev_build), в настройках — память Java (-Xms/-Xmx).
+
+   Новое: сборка скачивается/обновляется отдельной кнопкой
+   "УСТАНОВИТЬ" на карточке (событие install-status; после
+   установки ставится фон и проверяется целостность файлов).
+   Большая кнопка превращается в "ЗАКРЫТЬ" во время игры и
+   убивает процесс (kill_instance).
    ============================================================ */
 
 const { invoke, listen } = (() => {
@@ -55,7 +61,9 @@ const els = {
 
 let config = null;
 let remoteModpacks = [];
-let busyInstance = null;
+let busyInstance = null;   // id сборки, которая запускается (ЗАПУСК...)
+let runningPackId = null;  // id сборки, чья игра сейчас запущена (ЗАКРЫТЬ)
+let installingId = null;   // id сборки, которая устанавливается через карточку
 let pollTimer = null;
 let selectedModpack = null;
 const bgCache = new Map(); // id модпака -> data:image/png;base64,...
@@ -103,6 +111,43 @@ function updateUI() {
   const src = config?.source_url || "";
   if (els.sideSource) els.sideSource.textContent = src || "—";
   els.sourceLabel.textContent = src ? src : "Источник не настроен";
+}
+
+/* Зеркало sanitize_instance_name из Rust: имя инстанса lighty.
+   Нужно, чтобы фронтенд мог сопоставить id сборки с именем
+   запущенного/устанавливаемого инстанса (kill_instance, launcher_state). */
+function sanitizeInstanceName(name, id) {
+  let s = String(name).split("").map((c) => /[a-zA-Z0-9\-_]/.test(c) ? c : "_").join("");
+  if (!s) s = "instance";
+  if (s.length > 40) s = s.slice(0, 40);
+  const suffix = id.length >= 8 ? id.slice(0, 8) : id;
+  return `${s}-${suffix}`;
+}
+
+function installedRecordFor(id) {
+  return (config?.installed || []).find((r) => r && r.id === id) || null;
+}
+
+function idForInstanceName(name) {
+  const rec = (config?.installed || []).find((r) => r && r.instance_name === name);
+  return rec ? rec.id : null;
+}
+
+/* Локально обновить запись об установке (бэкенд делает то же самое). */
+function upsertInstalledRecord(mp) {
+  if (!config) return;
+  const rec = {
+    id: mp.id,
+    name: mp.name,
+    instance_name: sanitizeInstanceName(mp.name, mp.id),
+    download_url: mp.download_url || "",
+    file_name: mp.file_name || "",
+    installed_at: new Date().toISOString(),
+    remote_marker: mp.modified ?? null,
+  };
+  const existing = config.installed?.find((r) => r.id === mp.id);
+  if (existing) Object.assign(existing, rec);
+  else (config.installed = config.installed || []).push(rec);
 }
 
 /* ---------- Фон под выбранную сборку ---------- */
@@ -342,16 +387,29 @@ function openSettingsModal() {
   });
 }
 
-/* ---------- Выбор и запуск сборок ---------- */
+/* ---------- Выбор, установка и запуск сборок ---------- */
+
+function playText() {
+  return els.playBig.querySelector(".play-big-text");
+}
 
 function updatePlayButton() {
   if (busyInstance) {
     els.playBig.disabled = true;
-    els.playBig.querySelector(".play-big-text").textContent = "ЗАПУСК...";
+    els.playBig.classList.remove("danger");
+    playText().textContent = "ЗАПУСК...";
     return;
   }
+  if (runningPackId) {
+    // Игра запущена: кнопка становится ЗАКРЫТЬ и убивает процесс.
+    els.playBig.disabled = false;
+    els.playBig.classList.add("danger");
+    playText().textContent = "ЗАКРЫТЬ";
+    return;
+  }
+  els.playBig.classList.remove("danger");
   els.playBig.disabled = !selectedModpack;
-  els.playBig.querySelector(".play-big-text").textContent = "ИГРАТЬ";
+  playText().textContent = "ИГРАТЬ";
 }
 
 function selectModpack(mp, { silent = false } = {}) {
@@ -395,8 +453,13 @@ function renderModpacks() {
     if (selectedModpack && mp.id === selectedModpack.id) card.classList.add("selected");
     if (busyInstance) card.classList.add("busy");
 
-    const metaParts = [`<span>${String(i + 1).padStart(2, "0")}</span>`, `<span>${escapeHtml(mp.file_name || "")}</span>`];
+    const rec = installedRecordFor(mp.id);
+    const metaParts = [
+      `<span>${String(i + 1).padStart(2, "0")}</span>`,
+      `<span>${escapeHtml(mp.file_name || "")}</span>`,
+    ];
     if (mp.size) metaParts.push(`<span>${formatBytes(mp.size)}</span>`);
+    if (rec) metaParts.push(`<span class="installed-tag">установлена</span>`);
 
     const name = document.createElement("div");
     name.className = "modpack-name";
@@ -406,8 +469,26 @@ function renderModpacks() {
     meta.className = "modpack-meta";
     meta.innerHTML = metaParts.join("");
 
+    const actions = document.createElement("div");
+    actions.className = "modpack-card-actions";
+    const installBtn = document.createElement("button");
+    installBtn.className = "btn btn-small";
+    if (installingId === mp.id) {
+      installBtn.textContent = "УСТАНОВКА...";
+      installBtn.disabled = true;
+    } else {
+      installBtn.textContent = rec ? "ПЕРЕУСТАНОВИТЬ" : "УСТАНОВИТЬ";
+      installBtn.disabled = !!installingId || !!busyInstance;
+      installBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        installModpack(mp);
+      });
+    }
+    actions.appendChild(installBtn);
+
     card.appendChild(name);
     card.appendChild(meta);
+    card.appendChild(actions);
     card.addEventListener("click", () => {
       if (busyInstance) return;
       if (selectedModpack?.id === mp.id) return;
@@ -471,8 +552,31 @@ async function refreshModpacks(silent = false) {
   }
 }
 
+/* Установка выбранной сборки через кнопку на карточке:
+   скачивание, установка Minecraft+модов, фон и проверка
+   целостности. Прогресс приходит событием install-status. */
+async function installModpack(mp) {
+  if (installingId || busyInstance) return;
+  installingId = mp.id;
+  renderModpacks();
+  setSideTask(`Установка: ${mp.name}`);
+  setStatus(`Установка ${mp.name}...`, "");
+  logLine(`Установка: ${mp.name}`);
+
+  try {
+    await invoke("install_modpack", { modpack: mp });
+    // Дальше события install-status управляют состоянием.
+  } catch (e) {
+    installingId = null;
+    renderModpacks();
+    setSideTask("Ошибка");
+    setStatus(`Ошибка установки: ${String(e)}`, "error");
+    logLine(`Ошибка установки: ${String(e)}`);
+  }
+}
+
 async function launchModpack(mp) {
-  if (busyInstance) return;
+  if (busyInstance || runningPackId) return;
   if (!config?.nickname) {
     openNicknameModal(true);
     return;
@@ -486,6 +590,7 @@ async function launchModpack(mp) {
 
   try {
     await invoke("launch_modpack", { modpack: mp });
+    upsertInstalledRecord(mp);
   } catch (e) {
     busyInstance = null;
     updatePlayButton();
@@ -493,6 +598,28 @@ async function launchModpack(mp) {
     setSideTask("Ошибка");
     setStatus(`Ошибка запуска: ${String(e)}`, "error");
     logLine(`Ошибка запуска: ${String(e)}`);
+  }
+}
+
+/* ЗАКРЫТЬ: убить запущенный процесс игры. */
+async function killRunningGame() {
+  if (!runningPackId) return;
+  const rec = installedRecordFor(runningPackId);
+  const instanceName = rec?.instance_name || (selectedModpack?.id === runningPackId ? sanitizeInstanceName(selectedModpack.name, selectedModpack.id) : null);
+  if (!instanceName) {
+    setStatus("Не найдено имя инстанса запущенной сборки.", "error");
+    return;
+  }
+  els.playBig.disabled = true;
+  setStatus("Закрываю игру...", "");
+  logLine(`ЗАКРЫТЬ: kill_instance ${instanceName}`);
+  try {
+    await invoke("kill_instance", { instanceName });
+    // Событие launch-status (stopped) вернёт кнопку в ИГРАТЬ.
+  } catch (e) {
+    els.playBig.disabled = false;
+    setStatus(`Не удалось закрыть игру: ${String(e)}`, "error");
+    logLine(`Ошибка закрытия: ${String(e)}`);
   }
 }
 
@@ -506,8 +633,13 @@ function setupEventListeners() {
     if (e.key === "Escape" && !els.modalOverlay.classList.contains("hidden")) hideModal();
   });
 
-  // Большая кнопка "ИГРАТЬ" запускает выбранную сборку
+  // Большая кнопка: ИГРАТЬ запускает выбранную сборку,
+  // ЗАКРЫТЬ убивает запущенный процесс игры.
   els.playBig.addEventListener("click", () => {
+    if (runningPackId) {
+      killRunningGame();
+      return;
+    }
     if (!selectedModpack) {
       setStatus("Сначала выберите сборку в списке слева.", "error");
       return;
@@ -524,18 +656,57 @@ function setupEventListeners() {
 
     if (stage === "error" || stage === "stopped") {
       busyInstance = null;
+      runningPackId = null;
       updatePlayButton();
       renderModpacks();
       if (stage === "error") setStatus(msg, "error");
       else setStatus(msg || "Игра закрыта.", "ok");
       if (stage === "stopped") setSideTask("Ожидание");
+    } else if (stage === "running") {
+      // Игра запущена и работает: кнопка становится ЗАКРЫТЬ.
+      runningPackId = busyInstance || runningPackId;
+      busyInstance = null;
+      updatePlayButton();
+      renderModpacks();
+      setStatus("Игра запущена. Кнопка ЗАКРЫТЬ завершит процесс.", "ok");
     } else {
       setStatus(msg, "");
-      if (stage === "running") {
-        // Игра запущена и работает: оставляем кнопку заблокированной,
-        // но с понятным текстом до выхода из игры.
-        els.playBig.querySelector(".play-big-text").textContent = "В ИГРЕ...";
+    }
+  });
+
+  // Отдельный поток событий для установки через карточки.
+  listen("install-status", (event) => {
+    const p = event.payload || {};
+    const stage = p.stage || "";
+    const msg = p.message || "";
+    const packId = idForInstanceName(p.instance);
+    if (msg) logLine(`[install] ${msg}`);
+
+    if (stage === "done") {
+      installingId = null;
+      setSideTask("Ожидание");
+      setStatus("Сборка установлена. Фон обновлён, файлы проверены.", "ok");
+      logLine("Установка завершена (файлы SHA1-верифицированы).");
+      // Фон мог появиться только что — сбрасываем кэш и перезагружаем фон.
+      if (packId) bgCache.delete(packId);
+      if (selectedModpack && (!packId || selectedModpack.id === packId)) {
+        setBackgroundForModpack(selectedModpack);
       }
+      renderModpacks();
+    } else if (stage === "error") {
+      installingId = null;
+      setSideTask("Ошибка");
+      setStatus(`Ошибка установки: ${msg}`, "error");
+      renderModpacks();
+    } else {
+      // preparing / downloading / installing / verifying
+      if (p.progress != null) {
+        const pct = Math.round(p.progress * 100);
+        setStatus(`Установка: ${msg} (${pct}%)`, "");
+      } else {
+        setStatus(`Установка: ${msg}`, "");
+      }
+      setSideTask(msg || stage);
     }
   });
 
@@ -608,6 +779,22 @@ async function init() {
   } catch {
     // Команда недоступна (старый бэкенд) — считаем релизом и скрываем панель.
     els.layout.classList.add("no-side");
+  }
+
+  // Восстановить состояние после перезапуска лаунчера: что запущено,
+  // что устанавливается. Имена инстансов сопоставляются с id сборок.
+  try {
+    const st = await invoke("launcher_state");
+    for (const name of st.installing || []) {
+      const id = idForInstanceName(name);
+      if (id) { installingId = id; break; }
+    }
+    for (const name of st.running || []) {
+      const id = idForInstanceName(name);
+      if (id) { runningPackId = id; break; }
+    }
+  } catch {
+    // Старый бэкенд без launcher_state — просто пропускаем.
   }
 
   updateUI();
