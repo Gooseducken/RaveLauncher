@@ -8,11 +8,18 @@
     <script type="module" src="/main.js" defer></script>
   </head>
   <body>
+    <!-- Фон: background.png (меняется в зависимости от выбранной сборки) -->
+    <div id="bg-layer" class="bg-layer" aria-hidden="true">
+      <img id="bg-image" class="bg-image" src="./background.png" alt="" />
+      <div class="bg-shade"></div>
+      <div class="bg-scanlines"></div>
+    </div>
+
     <div id="app">
       <div class="titlebar">
         <div class="brand">
-          <span class="brand-mark">◆</span>
-          <span class="brand-name">RAVEL AUNCHER</span>
+          <span class="brand-mark" aria-hidden="true"><span class="sun"></span></span>
+          <span class="brand-name">RAVELAUNCHER</span>
         </div>
         <div class="titlebar-right">
           <span id="nickname-display" class="nick-display"></span>
@@ -21,10 +28,11 @@
       </div>
 
       <main class="layout">
+        <!-- ЛЕВО: список модпаков -->
         <section class="panel panel-main">
           <div class="panel-header">
             <div>
-              <div class="panel-title">МОДПАКИ</div>
+              <div class="panel-title">СБОРКИ</div>
               <div class="panel-subtitle" id="source-label">Источник не настроен</div>
             </div>
             <div class="panel-actions">
@@ -36,13 +44,14 @@
 
           <div id="modpack-list" class="modpack-list">
             <div class="empty-state" id="empty-state">
-              <div class="empty-icon">◇</div>
-              <div class="empty-title">Нет модпаков</div>
-              <div class="empty-text">Укажите источник в настройках, чтобы загрузить список модпаков.</div>
+              <div class="empty-icon"><span class="sun sun-dim"></span></div>
+              <div class="empty-title">Нет сборок</div>
+              <div class="empty-text">Укажите источник в настройках, чтобы загрузить список сборок.</div>
             </div>
           </div>
         </section>
 
+        <!-- ПРАВО: статус -->
         <aside class="panel panel-side">
           <div class="panel-header">
             <div class="panel-title">СТАТУС</div>
@@ -67,6 +76,18 @@
           </div>
         </aside>
       </main>
+
+      <!-- НИЗ: выбранная сборка + большая кнопка ИГРАТЬ -->
+      <footer class="play-dock">
+        <div class="play-dock-info">
+          <div class="play-dock-label">Выбранная сборка</div>
+          <div id="selected-label" class="play-dock-name">— ничего не выбрано —</div>
+        </div>
+        <button id="play-big" class="play-big" disabled>
+          <span class="play-big-text">ИГРАТЬ</span>
+        </button>
+        <div class="play-dock-spacer" aria-hidden="true"></div>
+      </footer>
     </div>
 
     <div id="modal-overlay" class="modal-overlay hidden">

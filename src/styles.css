@@ -1,45 +1,97 @@
+/* ============================================================
+   RaveLauncher — тема "The World Machine" (OneShot)
+   Фиолетовая палитра, пиксельный шрифт Volter, стеклянные панели
+   ============================================================ */
+
+/* Пиксельный шрифт Volter (Goldfish) — положи файл сюда:
+   ./fonts/Volter.ttf  (или ./fonts/Volter.woff2)
+   Кириллица, которой нет в Volter, автоматически уйдёт в
+   резервный моноширинный шрифт — ничего не сломается. */
+@font-face {
+  font-family: "Volter";
+  src: url("./fonts/Volter.woff2") format("woff2"),
+       url("./fonts/Volter.ttf") format("truetype");
+  font-display: swap;
+}
+
 :root {
-  --bg: #050507;
-  --bg-2: #0b0b10;
-  --bg-3: #11111a;
-  --panel: #0a0a0f;
-  --panel-2: #101018;
-  --text: #ece8f5;
-  --muted: #9a93ad;
-  --dim: #6f6783;
-  --purple: #9b5cff;
-  --purple-2: #7c3aed;
-  --purple-soft: rgba(155, 92, 255, 0.18);
-  --purple-glow: rgba(155, 92, 255, 0.35);
-  --border: rgba(155, 92, 255, 0.55);
-  --border-soft: rgba(155, 92, 255, 0.25);
+  --bg: #070310;
+  --panel: rgba(14, 8, 26, 0.72);
+  --panel-2: rgba(22, 13, 40, 0.72);
+  --text: #efe6ff;
+  --muted: #a08fc4;
+  --dim: #6d5c92;
+  --wm: #b26bff;          /* основной фиолетовый WM */
+  --wm-2: #e879ff;        /* розово-пурпурное свечение */
+  --wm-soft: rgba(178, 107, 255, 0.16);
+  --wm-glow: rgba(232, 121, 255, 0.4);
+  --border: rgba(178, 107, 255, 0.55);
+  --border-soft: rgba(178, 107, 255, 0.25);
+  --sun: #ffd24a;         /* квадратное солнце Нико */
   --danger: #ff5c8a;
   --ok: #7dffb2;
   --radius: 2px;
-  --shadow: 0 0 0 1px rgba(155, 92, 255, 0.12), 0 0 24px rgba(124, 58, 237, 0.08);
-  font-family: "Segoe UI", "Inter", "Noto Sans", system-ui, -apple-system, sans-serif;
+  --shadow: 0 0 0 1px rgba(178, 107, 255, 0.12), 0 0 24px rgba(178, 107, 255, 0.1);
+  --font: "Volter", "Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", system-ui, monospace;
+  font-family: var(--font);
   color: var(--text);
   background: var(--bg);
   font-size: 14px;
   line-height: 1.4;
+  image-rendering: pixelated;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html, body, #app {
-  height: 100%;
-  overflow: hidden;
-}
+html, body, #app { height: 100%; overflow: hidden; }
 
-body {
+body { background: var(--bg); color: var(--text); }
+
+/* ---------- Фон ---------- */
+.bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
   background:
-    radial-gradient(ellipse at top, rgba(124, 58, 237, 0.08), transparent 50%),
-    radial-gradient(ellipse at bottom right, rgba(155, 92, 255, 0.05), transparent 40%),
-    #000;
-  color: var(--text);
+    radial-gradient(ellipse at 50% 120%, rgba(178, 107, 255, 0.14), transparent 55%),
+    #05020b;
+}
+.bg-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* мягкое переключение фонов между сборками */
+  transition: opacity 0.45s ease, filter 0.45s ease;
+  filter: saturate(1.05);
+}
+.bg-image.is-loading { opacity: 0; }
+.bg-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(5, 2, 11, 0.72) 0%, rgba(5, 2, 11, 0.35) 45%, rgba(5, 2, 11, 0.82) 100%),
+    radial-gradient(ellipse at center, transparent 40%, rgba(5, 2, 11, 0.55) 100%);
+}
+.bg-scanlines {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.12) 0px,
+    rgba(0, 0, 0, 0.12) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: multiply;
+  pointer-events: none;
 }
 
+/* ---------- Каркас ---------- */
 #app {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   padding: 12px;
@@ -52,7 +104,8 @@ body {
   justify-content: space-between;
   padding: 10px 14px;
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(155, 92, 255, 0.08), rgba(0,0,0,0.2)), var(--panel);
+  background: linear-gradient(180deg, rgba(178, 107, 255, 0.08), rgba(0, 0, 0, 0.2)), var(--panel);
+  backdrop-filter: blur(10px);
   box-shadow: var(--shadow);
   min-height: 52px;
 }
@@ -60,33 +113,35 @@ body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   letter-spacing: 0.2em;
   font-weight: 600;
 }
 
-.brand-mark {
-  color: var(--purple);
-  font-size: 18px;
-  text-shadow: 0 0 12px var(--purple-glow);
+/* Квадратное солнце Нико */
+.sun {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  background: var(--sun);
+  box-shadow:
+    0 0 10px rgba(255, 210, 74, 0.8),
+    0 0 26px rgba(255, 210, 74, 0.35),
+    inset 0 0 0 2px rgba(120, 80, 0, 0.35);
+  animation: sun-pulse 3.2s ease-in-out infinite;
+}
+.sun-dim { width: 28px; height: 28px; opacity: 0.85; }
+@keyframes sun-pulse {
+  0%, 100% { box-shadow: 0 0 10px rgba(255, 210, 74, 0.8), 0 0 26px rgba(255, 210, 74, 0.35), inset 0 0 0 2px rgba(120, 80, 0, 0.35); }
+  50% { box-shadow: 0 0 14px rgba(255, 210, 74, 0.95), 0 0 38px rgba(255, 210, 74, 0.5), inset 0 0 0 2px rgba(120, 80, 0, 0.35); }
 }
 
-.brand-name {
-  font-size: 15px;
-  color: #f2ecff;
-}
+.brand-mark { display: inline-flex; align-items: center; }
+.brand-name { font-size: 15px; color: #f4ebff; text-shadow: 0 0 12px var(--wm-glow); }
 
-.titlebar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
+.titlebar-right { display: flex; align-items: center; gap: 12px; }
 
-.nick-display {
-  color: var(--muted);
-  font-size: 13px;
-  letter-spacing: 0.03em;
-}
+.nick-display { color: var(--muted); font-size: 13px; letter-spacing: 0.03em; }
 
 .layout {
   flex: 1;
@@ -98,7 +153,8 @@ body {
 
 .panel {
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(155, 92, 255, 0.04), transparent 30%), var(--panel);
+  background: linear-gradient(180deg, rgba(178, 107, 255, 0.05), transparent 30%), var(--panel);
+  backdrop-filter: blur(10px);
   box-shadow: var(--shadow);
   min-height: 0;
   display: flex;
@@ -117,8 +173,9 @@ body {
 .panel-title {
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.22em;
-  color: #d8c8ff;
+  letter-spacing: 0.24em;
+  color: #e3ccff;
+  text-shadow: 0 0 10px var(--wm-glow);
 }
 
 .panel-subtitle {
@@ -130,10 +187,11 @@ body {
 
 .panel-actions { display: flex; gap: 8px; }
 
+/* ---------- Кнопки ---------- */
 .btn, .ghost-btn, .play-btn, .small-btn {
   appearance: none;
   border: 1px solid var(--border);
-  background: rgba(155, 92, 255, 0.08);
+  background: var(--wm-soft);
   color: var(--text);
   padding: 8px 14px;
   font-size: 12px;
@@ -145,15 +203,13 @@ body {
 }
 
 .btn:hover, .ghost-btn:hover, .play-btn:hover, .small-btn:hover {
-  background: rgba(155, 92, 255, 0.18);
-  box-shadow: 0 0 0 1px rgba(155, 92, 255, 0.25), 0 0 16px rgba(124, 58, 237, 0.15);
+  background: rgba(178, 107, 255, 0.24);
+  box-shadow: 0 0 0 1px rgba(232, 121, 255, 0.3), 0 0 18px rgba(178, 107, 255, 0.25);
 }
 
-.btn:active, .ghost-btn:active, .play-btn:active, .small-btn:active {
-  transform: translateY(1px);
-}
+.btn:active, .ghost-btn:active, .play-btn:active, .small-btn:active { transform: translateY(1px); }
 
-.btn:disabled, .play-btn:disabled, .small-btn:disabled {
+.btn:disabled, .play-btn:disabled, .small-btn:disabled, .play-big:disabled {
   opacity: 0.45;
   cursor: not-allowed;
   box-shadow: none;
@@ -167,12 +223,13 @@ body {
   text-transform: none;
 }
 
+/* ---------- Статус-бар ---------- */
 .status-bar {
   margin: 12px 16px 0;
   padding: 10px 12px;
   border: 1px solid var(--border-soft);
-  background: rgba(155, 92, 255, 0.06);
-  color: #d9ccff;
+  background: var(--wm-soft);
+  color: #dccaff;
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -189,6 +246,7 @@ body {
 }
 .hidden { display: none !important; }
 
+/* ---------- Список сборок ---------- */
 .modpack-list {
   flex: 1;
   overflow: auto;
@@ -206,40 +264,52 @@ body {
   color: var(--muted);
   max-width: 420px;
 }
-.empty-icon {
-  font-size: 28px;
-  color: var(--purple);
-  margin-bottom: 14px;
-  text-shadow: 0 0 14px var(--purple-glow);
-}
+.empty-icon { margin-bottom: 14px; }
 .empty-title {
   font-size: 14px;
-  letter-spacing: 0.15em;
-  color: #d8c8ff;
+  letter-spacing: 0.18em;
+  color: #e3ccff;
   margin-bottom: 8px;
 }
 .empty-text { font-size: 13px; color: var(--muted); line-height: 1.6; }
 
+/* Карточка сборки: клик = выбор (кнопки "Играть" на карточках больше нет) */
 .modpack-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 12px 14px;
   border: 1px solid var(--border-soft);
-  background: rgba(255,255,255,0.01);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  background: rgba(8, 4, 18, 0.55);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 .modpack-card:hover {
-  border-color: rgba(155, 92, 255, 0.5);
-  background: rgba(155, 92, 255, 0.04);
+  border-color: rgba(232, 121, 255, 0.55);
+  background: rgba(178, 107, 255, 0.08);
+}
+.modpack-card.selected {
+  border-color: var(--wm);
+  background: rgba(178, 107, 255, 0.14);
+  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.35), 0 0 18px rgba(232, 121, 255, 0.18);
+}
+.modpack-card.selected::before {
+  content: "▶ ВЫБРАНО";
+  font-size: 9px;
+  letter-spacing: 0.25em;
+  color: var(--wm-2);
+  text-shadow: 0 0 8px var(--wm-glow);
+  margin-bottom: 2px;
+}
+.modpack-card.busy {
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 .modpack-name {
   font-size: 14px;
   font-weight: 600;
-  color: #f0eaff;
-  margin-bottom: 3px;
+  color: #f4ecff;
   word-break: break-word;
 }
 .modpack-meta {
@@ -252,17 +322,7 @@ body {
   color: var(--dim);
 }
 
-.play-btn {
-  min-width: 110px;
-  padding: 10px 16px;
-  font-weight: 600;
-  background: rgba(124, 58, 237, 0.15);
-}
-.play-btn.primary {
-  background: rgba(124, 58, 237, 0.28);
-  box-shadow: inset 0 0 0 1px rgba(155, 92, 255, 0.2);
-}
-
+/* ---------- Правая панель ---------- */
 .side-content {
   padding: 14px 16px;
   display: flex;
@@ -282,36 +342,109 @@ body {
 }
 .info-value {
   font-size: 13px;
-  color: #ddd2f3;
+  color: #e2d5fa;
   word-break: break-word;
 }
 .info-value-small { font-size: 11px; color: var(--muted); line-height: 1.5; }
 
-.log-block {
-  flex: 1;
-  min-height: 0;
-}
+.log-block { flex: 1; min-height: 0; }
 .log-output {
   flex: 1;
   min-height: 140px;
   max-height: 100%;
   overflow: auto;
   padding: 10px;
-  background: rgba(0,0,0,0.45);
-  border: 1px solid rgba(155, 92, 255, 0.15);
-  color: #b8aacd;
-  font-family: "Cascadia Code", "Consolas", "JetBrains Mono", ui-monospace, monospace;
+  background: rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(178, 107, 255, 0.15);
+  color: #c3b1e0;
+  font-family: inherit;
   font-size: 11px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-/* Modal */
+/* ---------- Нижний док: большая кнопка ИГРАТЬ ---------- */
+.play-dock {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(178, 107, 255, 0.08), rgba(0, 0, 0, 0.25)), var(--panel);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow);
+  min-height: 84px;
+}
+
+.play-dock-info { justify-self: start; min-width: 0; }
+.play-dock-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: var(--dim);
+  text-transform: uppercase;
+}
+.play-dock-name {
+  margin-top: 4px;
+  font-size: 14px;
+  color: #f4ecff;
+  word-break: break-word;
+  text-shadow: 0 0 10px rgba(232, 121, 255, 0.25);
+}
+
+.play-big {
+  justify-self: center;
+  appearance: none;
+  min-width: 280px;
+  padding: 18px 44px;
+  font-family: inherit;
+  font-size: 22px;
+  letter-spacing: 0.35em;
+  text-indent: 0.35em;
+  text-transform: uppercase;
+  color: #fff;
+  cursor: pointer;
+  border: 1px solid rgba(232, 121, 255, 0.8);
+  background:
+    linear-gradient(180deg, rgba(232, 121, 255, 0.22), rgba(124, 58, 237, 0.28)),
+    rgba(20, 10, 36, 0.8);
+  box-shadow:
+    0 0 0 1px rgba(178, 107, 255, 0.4),
+    0 0 24px rgba(232, 121, 255, 0.3),
+    inset 0 0 18px rgba(232, 121, 255, 0.12);
+  transition: all 0.15s ease;
+  animation: play-breathe 2.6s ease-in-out infinite;
+}
+.play-big:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(232, 121, 255, 0.35), rgba(124, 58, 237, 0.4)), rgba(28, 14, 48, 0.85);
+  box-shadow:
+    0 0 0 1px rgba(232, 121, 255, 0.7),
+    0 0 36px rgba(232, 121, 255, 0.45),
+    inset 0 0 24px rgba(232, 121, 255, 0.2);
+  color: #ffffff;
+}
+.play-big:active:not(:disabled) { transform: translateY(1px); }
+.play-big:disabled {
+  border-color: rgba(178, 107, 255, 0.3);
+  background: rgba(20, 12, 34, 0.7);
+  color: var(--muted);
+  animation: none;
+}
+@keyframes play-breathe {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.4), 0 0 20px rgba(232, 121, 255, 0.25), inset 0 0 18px rgba(232, 121, 255, 0.1); }
+  50% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.5), 0 0 32px rgba(232, 121, 255, 0.4), inset 0 0 22px rgba(232, 121, 255, 0.16); }
+}
+.play-big-text { position: relative; }
+
+.play-dock-spacer { justify-self: end; }
+
+/* ---------- Модалка ---------- */
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.72);
+  background: rgba(3, 1, 8, 0.78);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -321,15 +454,15 @@ body {
 .modal {
   width: min(560px, 100%);
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(155, 92, 255, 0.08), transparent 40%), #0b0b11;
-  box-shadow: 0 0 0 1px rgba(155, 92, 255, 0.15), 0 0 40px rgba(124, 58, 237, 0.15);
+  background: linear-gradient(180deg, rgba(178, 107, 255, 0.1), transparent 40%), #0d0718;
+  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.15), 0 0 44px rgba(232, 121, 255, 0.18);
   padding: 20px;
 }
 .modal-title {
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.2em;
-  color: #dfd2ff;
+  letter-spacing: 0.22em;
+  color: #e9d7ff;
   margin-bottom: 14px;
   text-transform: uppercase;
 }
@@ -347,13 +480,13 @@ body {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  color: #cbb8ee;
+  color: #d7c2f5;
   text-transform: uppercase;
 }
 .field input, .field textarea {
   width: 100%;
   padding: 10px 12px;
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.4);
   border: 1px solid var(--border-soft);
   color: var(--text);
   font: inherit;
@@ -363,7 +496,7 @@ body {
 }
 .field input:focus, .field textarea:focus {
   border-color: var(--border);
-  box-shadow: 0 0 0 1px rgba(155, 92, 255, 0.2);
+  box-shadow: 0 0 0 1px rgba(232, 121, 255, 0.2);
 }
 .field .hint {
   font-size: 11px;
@@ -371,29 +504,18 @@ body {
   line-height: 1.5;
 }
 
+/* ---------- Скроллбар ---------- */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
-::-webkit-scrollbar-thumb { background: rgba(155, 92, 255, 0.25); border: 2px solid rgba(0,0,0,0.2); }
-::-webkit-scrollbar-thumb:hover { background: rgba(155, 92, 255, 0.4); }
+::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.25); }
+::-webkit-scrollbar-thumb {
+  background: rgba(178, 107, 255, 0.3);
+  border: 2px solid rgba(0, 0, 0, 0.25);
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(232, 121, 255, 0.45); }
 
 @media (max-width: 920px) {
   .layout { grid-template-columns: 1fr; }
   .panel-side { min-height: 260px; }
-}
-
-.modpack-card.has-bg {
-  position: relative;
-  overflow: hidden;
-  background-size: cover;
-  background-position: center;
-}
-.modpack-card.has-bg::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, rgba(5,5,7,0.88), rgba(5,5,7,0.62) 55%, rgba(5,5,7,0.82));
-}
-.modpack-card.has-bg > * {
-  position: relative;
-  z-index: 1;
+  .play-dock { grid-template-columns: 1fr; justify-items: center; }
+  .play-dock-info { text-align: center; }
 }
