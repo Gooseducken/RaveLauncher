@@ -94,17 +94,35 @@ function updateUI() {
 
 /* ---------- Фон под выбранную сборку ---------- */
 
+/* Цепочка фолбэков, если у сборки нет своего фона:
+   1) ./background.png   (можно положить свою картинку рядом с index.html)
+   2) ./background.svg   (встроенный плейсхолдер в стиле WM)
+   3) градиент           (если ни одного файла нет) */
+const FALLBACK_BGS = ["./background.png", "./background.svg"];
+let currentBg = null;
+
 function applyBackground(src) {
-  const target = src || "./background.png"; // фолбэк — заглушка
-  if (els.bgImage.src.endsWith(target) && !els.bgImage.classList.contains("is-loading")) return;
+  const chain = src ? [src, ...FALLBACK_BGS] : FALLBACK_BGS;
+  tryBg(chain);
+}
+
+function tryBg(chain) {
+  const target = chain[0];
+  if (!target) {
+    // ни один фон не загрузился — остаётся градиентный фон
+    currentBg = null;
+    els.bgImage.style.display = "none";
+    return;
+  }
+  currentBg = target;
+  els.bgImage.style.display = "";
   els.bgImage.classList.add("is-loading");
   els.bgImage.onload = () => els.bgImage.classList.remove("is-loading");
   els.bgImage.onerror = () => {
-    // файла фона нет вообще — остаётся градиентный фон
     els.bgImage.classList.remove("is-loading");
-    els.bgImage.style.display = "none";
+    currentBg = null;
+    tryBg(chain.slice(1));
   };
-  els.bgImage.style.display = "";
   els.bgImage.src = target;
 }
 
@@ -120,7 +138,7 @@ async function setBackgroundForModpack(mp) {
   }
   const url = mp.download_url || mp.url || mp.file_path || null;
   if (!url) {
-    logLine(`У сборки «${mp.name}» нет download_url — используется заглушка фона.`);
+    if (!DEMO) logLine(`У сборки «${mp.name}» нет download_url — используется заглушка фона.`);
     applyBackground(null);
     return;
   }
@@ -135,7 +153,7 @@ async function setBackgroundForModpack(mp) {
       applyBackground(null);
     }
   } catch (e) {
-    logLine(`Фон сборки «${mp.name}» не получен — используется заглушка.`);
+    if (!DEMO) logLine(`Фон сборки «${mp.name}» не получен — используется заглушка.`);
     applyBackground(null);
   }
 }
@@ -441,6 +459,11 @@ function setupEventListeners() {
       if (stage === "stopped") els.sideTask.textContent = "Ожидание";
     } else {
       setStatus(msg, "");
+      if (stage === "running") {
+        // Игра запущена и работает: оставляем кнопку заблокированной,
+        // но с понятным текстом до выхода из игры.
+        els.playBig.querySelector(".play-big-text").textContent = "В ИГРЕ...";
+      }
     }
   });
 
