@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install
+      - name: Build (bare exe)
+        run: npm run tauri build -- --bundles none
+      - name: Rename exe
+        shell: pwsh
+        run: |
+          $src = if (Test-Path src-tauri/target/release/RaveLauncher.exe) { "src-tauri/target/release/RaveLauncher.exe" } else { "src-tauri/target/release/ravelauncher.exe" }
+          Copy-Item $src -Destination "src-tauri/target/release/RaveLauncher-${{ github.ref_name }}-windows-x64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RaveLauncher-windows-x64
+          path: src-tauri/target/release/RaveLauncher-*-windows-x64.exe
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install
+      - run: npm run tauri build -- --bundles appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RaveLauncher-linux-appimage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/RaveLauncher-windows-x64/*.exe
+            artifacts/RaveLauncher-linux-appimage/*.AppImage
