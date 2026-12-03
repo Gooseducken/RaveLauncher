@@ -1,0 +1,41 @@
+/* ============================================================
+   RaveLauncher — тема "The World Machine" (OneShot)
+   Фиолетовая палитра, пиксельный шрифт Bit Cell, стеклянные панели
+   ============================================================ */
+
+/* Пиксельный шрифт Bit Cell (memesbruh03) — лежит в ./fonts/.
+   Если в шрифте нет нужных глифов (например, кириллицы),
+   такой текст автоматически уйдёт в резервный моноширинный
+   шрифт — ничего не сломается. */
+@font-face {
+  font-family: "Bit Cell";
+  src: url("./fonts/bitcell_memesbruh03.ttf") format("truetype");
+  font-display: swap;
+}
+
+:root {
+  --bg: #070310;
+  --panel: rgba(14, 8, 26, 0.72);
+  --panel-2: rgba(22, 13, 40, 0.72);
+  --text: #efe6ff;
+  --muted: #a08fc4;
+  --dim: #6d5c92;
+  --wm: #b26bff;          /* основной фиолетовый WM */
+  --wm-2: #e879ff;        /* розово-пурпурное свечение */
+  --wm-soft: rgba(178, 107, 255, 0.16);
+  --wm-glow: rgba(232, 121, 255, 0.4);
+  --border: rgba(178, 107, 255, 0.55);
+  --border-soft: rgba(178, 107, 255, 0.25);
+  --sun: #ffd24a;         /* квадратное солнце Нико */
+  --danger: #ff5c8a;
+  --ok: #7dffb2;
+  --radius: 2px;
+  --shadow: 0 0 0 1px rgba(178, 107, 255, 0.12), 0 0 24px rgba(178, 107, 255, 0.1);
+  --font: "Bit Cell", "Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", system-ui, monospace;
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--bg);
+  font-size: 14px;
+  line-height: 1.4;
+  image-rendering: pixelated;
+}
