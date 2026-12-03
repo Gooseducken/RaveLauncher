@@ -57,6 +57,17 @@ impl LauncherManager {
         }
     }
 
+    /// Пометить/снять пометку "игра запущена". Вызывается из обработчика
+    /// события Event::InstanceLaunched (и при завершении инстанса).
+    pub async fn set_running(&self, instance: &str, val: bool) {
+        let mut inner = self.inner.lock().await;
+        if val {
+            inner.running.insert(instance.to_string());
+        } else {
+            inner.running.remove(instance);
+        }
+    }
+
     /// Закрыть запущенную игру: SIGTERM на Unix (JVM успевает сохранить мир),
     /// taskkill /F на Windows. Пид берём из карты, заполненной событием
     /// Event::InstanceLaunched во время запуска.
@@ -94,26 +105,25 @@ impl LauncherManager {
         }
 
         let manager = self.clone();
-        let inst = instance_name.clone();
         let app2 = app.clone();
         let pids = self.pids.clone();
 
         tauri::async_runtime::spawn(async move {
             let result = run_instance(
+                &manager,
                 &app2,
                 &instance_name,
                 &nickname,
                 &mrpack_url,
                 min_memory_mb,
                 max_memory_mb,
-                &pids,
             )
             .await;
             let mut inner = manager.inner.lock().await;
             inner.installing.remove(&instance_name);
             inner.running.remove(&instance_name);
             drop(inner);
-            pids.lock().await.remove(&instance_name);
+            manager.pids.lock().await.remove(&instance_name);
 
             match result {
                 Ok(_) => {
@@ -137,7 +147,7 @@ impl LauncherManager {
         let _ = app.emit(
             "launch-status",
             LaunchStatus {
-                instance: inst,
+                instance: instance_name,
                 stage: "starting".into(),
                 message: "Preparing launch...".into(),
                 progress: None,
@@ -233,13 +243,13 @@ fn kill_pid(pid: u32) -> Result<()> {
 }
 
 async fn run_instance(
+    manager: &LauncherManager,
     app: &AppHandle,
     instance_name: &str,
     nickname: &str,
     mrpack_url: &str,
     min_memory_mb: u32,
     max_memory_mb: u32,
-    pids: &Arc<Mutex<HashMap<String, u32>>>,
 ) -> Result<()> {
     emit_status(app, instance_name, "preparing", "Initializing...", Some(0.0));
 
@@ -247,7 +257,8 @@ async fn run_instance(
     let mut receiver = event_bus.subscribe();
     let app_events = app.clone();
     let inst_events = instance_name.to_string();
-    let pids_events = pids.clone();
+    let pids_events = manager.pids.clone();
+    let manager_events = manager.clone();
     let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Forward lighty events to Tauri frontend
@@ -257,18 +268,21 @@ async fn run_instance(
             match receiver.next().await {
                 Ok(event) => {
                     let is_exit = matches!(event, Event::InstanceExited(_));
-                    // Запоминаем PID запущенного процесса для кнопки ЗАКРЫТЬ.
+                    // Запоминаем PID запущенного процесса для кнопки ЗАКРЫТЬ
+                    // и помечаем инстанс как running (для launcher_state/защиты).
                     if let Event::InstanceLaunched(launched) = &event {
                         if launched.instance_name == inst_events {
                             pids_events
                                 .lock()
                                 .await
                                 .insert(launched.instance_name.clone(), launched.pid);
+                            manager_events.set_running(&inst_events, true).await;
                         }
                     }
                     handle_lighty_event(&app_events, &inst_events, &event);
                     if is_exit {
                         pids_events.lock().await.remove(&inst_events);
+                        manager_events.set_running(&inst_events, false).await;
                         if let Some(tx) = exit_tx.take() {
                             let _ = tx.send(());
                         }
@@ -345,9 +359,9 @@ async fn run_instance(
     }
 }
 
-/// Установка без запуска. Лёгкий пайплайн установки в lighty сам
-/// SHA1-верифицирует каждый файл (пропускает корректные, докачивает
-/// отсутствующие/битые). Второй проход — явная проверка целостности.
+/// Установка без запуска. Пайплайн установки lighty сам SHA1-верифицирует
+/// каждый файл (пропускает корректные, докачивает отсутствующие/битые).
+/// Второй проход — явная проверка целостности.
 async fn run_install(app: &AppHandle, instance_name: &str, mrpack_url: &str) -> Result<()> {
     let event_bus = EventBus::new(2048);
     let mut receiver = event_bus.subscribe();
