@@ -40,6 +40,9 @@ lighty-launcher = { version = "26.11.2", features = [
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 base64 = "0.23.1"
 
+# SIGTERM для кнопки ЗАКРЫТЬ (kill_instance) на Unix.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
