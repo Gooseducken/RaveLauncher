@@ -222,7 +222,7 @@ fn handle_lighty_event(app: &AppHandle, instance: &str, event: &Event) {
             emit_status(app, instance, "stopped", "Game exited", Some(1.0));
         }
         Event::Modloader(me) => {
-            let msg = format!("{me:?");
+            let msg = format!("{me:?}");
             emit_status(app, instance, "installing", msg, None);
         }
         _ => {
