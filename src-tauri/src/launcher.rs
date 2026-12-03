@@ -1,7 +1,9 @@
 use anyhow::{anyhow, Context, Result};
+use lighty_launcher::launch::installer::Installer;
+use lighty_launcher::loaders::version_metadata::VersionMetaData;
 use lighty_launcher::prelude::*;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
@@ -9,6 +11,8 @@ use tokio::sync::Mutex;
 #[derive(Clone)]
 pub struct LauncherManager {
     inner: Arc<Mutex<LauncherInner>>,
+    /// instance name -> PID запущенного процесса игры (заполняется событием InstanceLaunched).
+    pids: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 #[derive(Default)]
@@ -25,16 +29,51 @@ pub struct LaunchStatus {
     pub progress: Option<f32>,
 }
 
+/// Снимок состояния лаунчера для восстановления UI после перезапуска.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct LauncherSnapshot {
+    pub running: Vec<String>,
+    pub installing: Vec<String>,
+}
+
 impl LauncherManager {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(LauncherInner::default())),
+            pids: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub async fn is_busy(&self, instance: &str) -> bool {
         let inner = self.inner.lock().await;
         inner.running.contains(instance) || inner.installing.contains(instance)
+    }
+
+    pub async fn snapshot(&self) -> LauncherSnapshot {
+        let inner = self.inner.lock().await;
+        LauncherSnapshot {
+            running: inner.running.iter().cloned().collect(),
+            installing: inner.installing.iter().cloned().collect(),
+        }
+    }
+
+    /// Закрыть запущенную игру: SIGTERM на Unix (JVM успевает сохранить мир),
+    /// taskkill /F на Windows. Пид берём из карты, заполненной событием
+    /// Event::InstanceLaunched во время запуска.
+    pub async fn kill_instance(&self, instance: &str) -> Result<()> {
+        let pid = self
+            .pids
+            .lock()
+            .await
+            .get(instance)
+            .copied()
+            .ok_or_else(|| anyhow!("No running process for instance '{instance}'"))?;
+        kill_pid(pid)?;
+        let mut map = self.pids.lock().await;
+        if map.get(instance).copied() == Some(pid) {
+            map.remove(instance);
+        }
+        Ok(())
     }
 
     pub async fn launch_instance(
@@ -57,14 +96,24 @@ impl LauncherManager {
         let manager = self.clone();
         let inst = instance_name.clone();
         let app2 = app.clone();
+        let pids = self.pids.clone();
 
         tauri::async_runtime::spawn(async move {
-            let result =
-                run_instance(&app2, &instance_name, &nickname, &mrpack_url, min_memory_mb, max_memory_mb).await;
+            let result = run_instance(
+                &app2,
+                &instance_name,
+                &nickname,
+                &mrpack_url,
+                min_memory_mb,
+                max_memory_mb,
+                &pids,
+            )
+            .await;
             let mut inner = manager.inner.lock().await;
             inner.installing.remove(&instance_name);
             inner.running.remove(&instance_name);
             drop(inner);
+            pids.lock().await.remove(&instance_name);
 
             match result {
                 Ok(_) => {
@@ -96,6 +145,40 @@ impl LauncherManager {
         );
         Ok(())
     }
+
+    /// Установить сборку, не запуская игру: скачивание mrpack, установка
+    /// Minecraft + модов, извлечение фона и повторная SHA1-проверка файлов.
+    /// Прогресс уходит во фронтенд событиями "install-status".
+    pub async fn install_pack(&self, app: AppHandle, instance_name: String, mrpack_url: String) -> Result<()> {
+        {
+            let mut inner = self.inner.lock().await;
+            if inner.running.contains(&instance_name) {
+                return Err(anyhow!("Instance is running; close the game first"));
+            }
+            if inner.installing.contains(&instance_name) {
+                return Err(anyhow!("Install is already in progress"));
+            }
+            inner.installing.insert(instance_name.clone());
+        }
+
+        let manager = self.clone();
+        let app2 = app.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let result = run_install(&app2, &instance_name, &mrpack_url).await;
+            let mut inner = manager.inner.lock().await;
+            inner.installing.remove(&instance_name);
+            drop(inner);
+
+            match result {
+                Ok(_) => emit_install_status(&app2, &instance_name, "done", "Установка завершена", Some(1.0)),
+                Err(e) => emit_install_status(&app2, &instance_name, "error", format!("{e:#}"), None),
+            }
+        });
+
+        emit_install_status(&app, &instance_name, "preparing", "Подготовка установки...", Some(0.0));
+        Ok(())
+    }
 }
 
 fn emit_status(app: &AppHandle, instance: &str, stage: &str, message: impl Into<String>, progress: Option<f32>) {
@@ -110,6 +193,45 @@ fn emit_status(app: &AppHandle, instance: &str, stage: &str, message: impl Into<
     );
 }
 
+fn emit_install_status(app: &AppHandle, instance: &str, stage: &str, message: impl Into<String>, progress: Option<f32>) {
+    let _ = app.emit(
+        "install-status",
+        LaunchStatus {
+            instance: instance.to_string(),
+            stage: stage.to_string(),
+            message: message.into(),
+            progress,
+        },
+    );
+}
+
+/// SIGTERM (Unix, JVM успевает выполнить shutdown hooks и сохранить мир)
+/// либо taskkill /F (Windows).
+fn kill_pid(pid: u32) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output()
+            .context("failed to run taskkill")?;
+        if !output.status.success() {
+            return Err(anyhow!(
+                "taskkill failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let ret = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if ret != 0 {
+            return Err(anyhow!("kill(SIGTERM) failed for pid {pid}"));
+        }
+        Ok(())
+    }
+}
+
 async fn run_instance(
     app: &AppHandle,
     instance_name: &str,
@@ -117,6 +239,7 @@ async fn run_instance(
     mrpack_url: &str,
     min_memory_mb: u32,
     max_memory_mb: u32,
+    pids: &Arc<Mutex<HashMap<String, u32>>>,
 ) -> Result<()> {
     emit_status(app, instance_name, "preparing", "Initializing...", Some(0.0));
 
@@ -124,6 +247,7 @@ async fn run_instance(
     let mut receiver = event_bus.subscribe();
     let app_events = app.clone();
     let inst_events = instance_name.to_string();
+    let pids_events = pids.clone();
     let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Forward lighty events to Tauri frontend
@@ -133,8 +257,18 @@ async fn run_instance(
             match receiver.next().await {
                 Ok(event) => {
                     let is_exit = matches!(event, Event::InstanceExited(_));
+                    // Запоминаем PID запущенного процесса для кнопки ЗАКРЫТЬ.
+                    if let Event::InstanceLaunched(launched) = &event {
+                        if launched.instance_name == inst_events {
+                            pids_events
+                                .lock()
+                                .await
+                                .insert(launched.instance_name.clone(), launched.pid);
+                        }
+                    }
                     handle_lighty_event(&app_events, &inst_events, &event);
                     if is_exit {
+                        pids_events.lock().await.remove(&inst_events);
                         if let Some(tx) = exit_tx.take() {
                             let _ = tx.send(());
                         }
@@ -211,6 +345,108 @@ async fn run_instance(
     }
 }
 
+/// Установка без запуска. Лёгкий пайплайн установки в lighty сам
+/// SHA1-верифицирует каждый файл (пропускает корректные, докачивает
+/// отсутствующие/битые). Второй проход — явная проверка целостности.
+async fn run_install(app: &AppHandle, instance_name: &str, mrpack_url: &str) -> Result<()> {
+    let event_bus = EventBus::new(2048);
+    let mut receiver = event_bus.subscribe();
+    let app_events = app.clone();
+    let inst_events = instance_name.to_string();
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match receiver.next().await {
+                Ok(event) => handle_install_event(&app_events, &inst_events, &event),
+                Err(_) => break,
+            }
+        }
+    });
+
+    emit_install_status(app, instance_name, "downloading", "Загрузка сборки...", Some(0.05));
+    let (local_mrpack_url, _shutdown_tx, mrpack_path) = prepare_mrpack_url(mrpack_url)
+        .await
+        .context("Failed to prepare modpack")?;
+
+    let mrpack_info = read_mrpack_info(&mrpack_path).context("Failed to read modrinth.index.json from mrpack")?;
+    emit_install_status(
+        app,
+        instance_name,
+        "installing",
+        format!(
+            "Установка Minecraft {} ({:?} {})...",
+            mrpack_info.minecraft, mrpack_info.loader, mrpack_info.loader_version
+        ),
+        Some(0.1),
+    );
+
+    let mut instance = VersionBuilder::new(
+        instance_name,
+        mrpack_info.loader.clone(),
+        &mrpack_info.loader_version,
+        &mrpack_info.minecraft,
+    )
+    .with_mod()
+        .with_modrinth_modpack(local_mrpack_url)
+        .done();
+
+    let metadata = instance
+        .get_metadata()
+        .await
+        .map_err(|e| anyhow!("failed to resolve version metadata: {e:#}"))?;
+
+    if let VersionMetaData::Version(v) = metadata.as_ref() {
+        instance
+            .install(v, Some(&event_bus))
+            .await
+            .map_err(|e| anyhow!("install failed: {e:#}"))?;
+    } else {
+        return Err(anyhow!("unexpected version metadata kind"));
+    }
+
+    // Явная проверка целостности: если всё на месте — операция no-op,
+    // недостающие/повреждённые файлы будут перекачаны.
+    emit_install_status(app, instance_name, "verifying", "Проверка целостности файлов (SHA1)...", Some(0.7));
+    if let VersionMetaData::Version(v) = metadata.as_ref() {
+        instance
+            .install(v, Some(&event_bus))
+            .await
+            .map_err(|e| anyhow!("integrity check failed: {e:#}"))?;
+    }
+
+    // Фон сборки: prepare_mrpack_url уже извлекает background.png в кэш,
+    // но на всякий случай вызываем ещё раз (идемпотентно).
+    ensure_background_extracted(&mrpack_path, &simple_hash(&strip_cache_bust(mrpack_url)));
+
+    Ok(())
+}
+
+fn handle_install_event(app: &AppHandle, instance: &str, event: &Event) {
+    match event {
+        Event::Modloader(me) => {
+            emit_install_status(app, instance, "installing", format!("{me:?}"), None);
+        }
+        Event::Launch(LaunchEvent::IsInstalled { .. }) => {
+            emit_install_status(app, instance, "verifying", "Файлы проверены (SHA1 OK)", None);
+        }
+        Event::ConsoleOutput(line) => {
+            let stream = match line.stream {
+                ConsoleStream::Stdout => "stdout",
+                ConsoleStream::Stderr => "stderr",
+            };
+            let _ = app.emit(
+                "game-log",
+                serde_json::json!({
+                    "instance": instance,
+                    "stream": stream,
+                    "line": line.line,
+                }),
+            );
+        }
+        _ => {}
+    }
+}
+
 fn handle_lighty_event(app: &AppHandle, instance: &str, event: &Event) {
     match event {
         Event::ConsoleOutput(line) => {
@@ -251,7 +487,7 @@ fn extract_mrpack_background(mrpack_path: &std::path::Path, hash: &str) -> Optio
     // Look for background.png in root (or any path ending with background.png)
     let mut target_idx = None;
     for i in 0..archive.len() {
-        // zip 3.x: ZipFile::name() returns Result<Cow<'_, str>, ZipError>
+        // zip 3.x+: ZipFile::name() returns Result<Cow<'_, str>, ZipError>
         let name = match archive.by_index(i) {
             Ok(f) => f.name().map(|n| n.to_string()).unwrap_or_default(),
             Err(_) => continue,
