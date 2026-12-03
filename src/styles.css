@@ -5,7 +5,7 @@
 
 /* Пиксельный шрифт Volter (Goldfish) — положи файл сюда:
    ./fonts/Volter.ttf  (или ./fonts/Volter.woff2)
-   Кириллица, которой нет в Volter, автоматически уйдёт в
+   Кириллица, которой нет в Volter, автоматически уйдет в
    резервный моноширинный шрифт — ничего не сломается. */
 @font-face {
   font-family: "Volter";
@@ -143,13 +143,26 @@ body { background: var(--bg); color: var(--text); }
 
 .nick-display { color: var(--muted); font-size: 13px; letter-spacing: 0.03em; }
 
+/* Сборки слева, центр свободен (виден фон), справа — статус (только dev).
+   Класс no-side вешается на #layout-main в release: колонка статуса убирается. */
 .layout {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(0, 320px);
   gap: 12px;
   min-height: 0;
 }
+
+.layout-center {
+  min-width: 0;
+  min-height: 0;
+}
+
+.layout.no-side {
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+}
+.layout.no-side .panel-side,
+.layout.no-side .layout-center { display: none; }
 
 .panel {
   border: 1px solid var(--border);
@@ -322,7 +335,7 @@ body { background: var(--bg); color: var(--text); }
   color: var(--dim);
 }
 
-/* ---------- Правая панель ---------- */
+/* ---------- Правая панель (только dev) ---------- */
 .side-content {
   padding: 14px 16px;
   display: flex;
@@ -504,6 +517,50 @@ body { background: var(--bg); color: var(--text); }
   line-height: 1.5;
 }
 
+/* ---------- Степпер памяти (как в IDE: поле + стрелки ▲▼, MiB) ---------- */
+.stepper {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.stepper input {
+  width: auto;
+  flex: 1;
+}
+.step-unit {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+.step-buttons {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+.step-btn {
+  appearance: none;
+  width: 28px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border-soft);
+  background: var(--wm-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.step-btn:hover {
+  background: rgba(178, 107, 255, 0.24);
+  border-color: var(--border);
+  box-shadow: 0 0 10px rgba(178, 107, 255, 0.25);
+}
+.step-btn:active { transform: translateY(1px); }
+
 /* ---------- Скроллбар ---------- */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: rgba(0, 0, 0, 0.25); }
@@ -514,7 +571,9 @@ body { background: var(--bg); color: var(--text); }
 ::-webkit-scrollbar-thumb:hover { background: rgba(232, 121, 255, 0.45); }
 
 @media (max-width: 920px) {
-  .layout { grid-template-columns: 1fr; }
+  .layout,
+  .layout.no-side { grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); }
+  .layout-center { display: none; }
   .panel-side { min-height: 260px; }
   .play-dock { grid-template-columns: 1fr; justify-items: center; }
   .play-dock-info { text-align: center; }
