@@ -4,6 +4,8 @@
    сохранены. Изменения: выбор сборки кликом + большая кнопка
    "ИГРАТЬ" снизу + фоновая картинка под выбранную сборку
    (команда get_modpack_background, фолбэк — ./background.png).
+   Дополнительно: панель "СТАТУС" видна только в dev-сборке
+   (is_dev_build), в настройках — память Java (-Xms/-Xmx).
    ============================================================ */
 
 const { invoke, listen } = (() => {
@@ -25,7 +27,12 @@ const { invoke, listen } = (() => {
 
 const DEMO = new URLSearchParams(window.location.search).has("demo");
 
+const MEMORY_MIN_MB = 256;
+const MEMORY_MAX_MB = 32768;
+const MEMORY_STEP_MB = 512;
+
 const els = {
+  layout: document.getElementById("layout-main"),
   nicknameDisplay: document.getElementById("nickname-display"),
   sideNick: document.getElementById("side-nick"),
   sideSource: document.getElementById("side-source"),
@@ -73,7 +80,9 @@ function setStatus(message, type = "") {
   els.statusBar.className = `status-bar ${type}`.trim();
 }
 
+// Лог живёт в dev-панели "СТАТУС"; в release она скрыта — просто молчим.
 function logLine(line) {
+  if (!els.logOutput) return;
   const ts = new Date().toLocaleTimeString();
   const prev = els.logOutput.textContent;
   const next = (prev ? prev + "\n" : "") + `[${ts}] ${line}`;
@@ -82,13 +91,17 @@ function logLine(line) {
   els.logOutput.scrollTop = els.logOutput.scrollHeight;
 }
 
+function setSideTask(text) {
+  if (els.sideTask) els.sideTask.textContent = text;
+}
+
 function updateUI() {
   const nick = config?.nickname || "";
   els.nicknameDisplay.textContent = nick ? nick : "Ник не задан";
-  els.sideNick.textContent = nick || "—";
+  if (els.sideNick) els.sideNick.textContent = nick || "—";
 
   const src = config?.source_url || "";
-  els.sideSource.textContent = src || "—";
+  if (els.sideSource) els.sideSource.textContent = src || "—";
   els.sourceLabel.textContent = src ? src : "Источник не настроен";
 }
 
@@ -225,9 +238,30 @@ function openNicknameModal(mandatory = false) {
   });
 }
 
+/* Степпер памяти: поле + стрелки ▲▼, шаг 512 MiB (как в IDE). */
+function wireMemorySteppers() {
+  document.querySelectorAll("#modal .step-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const input = document.getElementById(btn.dataset.input);
+      if (!input) return;
+      const cur = Number(input.value) || 0;
+      const next = Math.min(MEMORY_MAX_MB, Math.max(MEMORY_MIN_MB, cur + Number(btn.dataset.delta)));
+      input.value = next;
+    });
+  });
+}
+
+function clampMemoryValue(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(Math.min(MEMORY_MAX_MB, Math.max(MEMORY_MIN_MB, n)));
+}
+
 function openSettingsModal() {
   const src = config?.source_url || "";
   const nick = config?.nickname || "";
+  const minMem = clampMemoryValue(config?.min_memory_mb ?? 512) ?? 512;
+  const maxMem = clampMemoryValue(config?.max_memory_mb ?? 4096) ?? 4096;
   showModal(
     "Настройки",
     `
@@ -242,6 +276,30 @@ function openSettingsModal() {
           Поддерживаются: URL на manifest.json, HTTP-папка с .mrpack файлами (autoindex), публичная папка Google Drive, локальный путь к папке.
         </div>
       </div>
+      <div class="field">
+        <label for="mem-min-input">Минимальное использование памяти (-Xms)</label>
+        <div class="stepper">
+          <input id="mem-min-input" type="number" min="${MEMORY_MIN_MB}" max="${MEMORY_MAX_MB}" step="${MEMORY_STEP_MB}" value="${minMem}" />
+          <span class="step-unit">MiB</span>
+          <div class="step-buttons">
+            <button type="button" class="step-btn" data-input="mem-min-input" data-delta="${MEMORY_STEP_MB}" title="+${MEMORY_STEP_MB} MiB">▲</button>
+            <button type="button" class="step-btn" data-input="mem-min-input" data-delta="-${MEMORY_STEP_MB}" title="-${MEMORY_STEP_MB} MiB">▼</button>
+          </div>
+        </div>
+        <div class="hint">Начальный объём heap Java (параметр -Xms), ${MEMORY_MIN_MB}–${MEMORY_MAX_MB} MiB.</div>
+      </div>
+      <div class="field">
+        <label for="mem-max-input">Максимальное использование памяти (-Xmx)</label>
+        <div class="stepper">
+          <input id="mem-max-input" type="number" min="${MEMORY_MIN_MB}" max="${MEMORY_MAX_MB}" step="${MEMORY_STEP_MB}" value="${maxMem}" />
+          <span class="step-unit">MiB</span>
+          <div class="step-buttons">
+            <button type="button" class="step-btn" data-input="mem-max-input" data-delta="${MEMORY_STEP_MB}" title="+${MEMORY_STEP_MB} MiB">▲</button>
+            <button type="button" class="step-btn" data-input="mem-max-input" data-delta="-${MEMORY_STEP_MB}" title="-${MEMORY_STEP_MB} MiB">▼</button>
+          </div>
+        </div>
+        <div class="hint">Предел heap Java (параметр -Xmx). Не меньше минимального значения.</div>
+      </div>
     `,
     `
       <button class="btn" id="modal-cancel">Отмена</button>
@@ -249,21 +307,34 @@ function openSettingsModal() {
     `
   );
 
+  wireMemorySteppers();
+
   document.getElementById("modal-cancel")?.addEventListener("click", hideModal);
   document.getElementById("modal-save-settings")?.addEventListener("click", async () => {
     const newNick = document.getElementById("settings-nick").value.trim();
     const newSource = document.getElementById("settings-source").value.trim();
+    const newMin = clampMemoryValue(document.getElementById("mem-min-input").value);
+    const newMax = clampMemoryValue(document.getElementById("mem-max-input").value);
     if (!newNick) {
       setStatus("Никнейм не может быть пустым.", "error");
+      return;
+    }
+    if (newMin === null || newMax === null) {
+      setStatus(`Память: укажите значения в диапазоне ${MEMORY_MIN_MB}–${MEMORY_MAX_MB} MiB.`, "error");
+      return;
+    }
+    if (newMin > newMax) {
+      setStatus("Минимальная память не может быть больше максимальной.", "error");
       return;
     }
     try {
       config = await invoke("set_nickname", { nickname: newNick });
       config = await invoke("set_source_url", { url: newSource });
+      config = await invoke("set_memory", { minMb: newMin, maxMb: newMax });
       updateUI();
       hideModal(true);
-      setStatus("Настройки сохранены.", "ok");
-      logLine("Настройки обновлены");
+      setStatus(`Настройки сохранены. Память: ${newMin}–${newMax} MiB.`, "ok");
+      logLine(`Настройки обновлены (память Java: -Xms ${newMin}M, -Xmx ${newMax}M)`);
       await refreshModpacks();
     } catch (e) {
       setStatus(String(e), "error");
@@ -409,7 +480,7 @@ async function launchModpack(mp) {
   busyInstance = mp.id;
   updatePlayButton();
   renderModpacks();
-  els.sideTask.textContent = `Запуск: ${mp.name}`;
+  setSideTask(`Запуск: ${mp.name}`);
   setStatus(`Запуск ${mp.name}...`, "");
   logLine(`Запуск: ${mp.name}`);
 
@@ -419,7 +490,7 @@ async function launchModpack(mp) {
     busyInstance = null;
     updatePlayButton();
     renderModpacks();
-    els.sideTask.textContent = "Ошибка";
+    setSideTask("Ошибка");
     setStatus(`Ошибка запуска: ${String(e)}`, "error");
     logLine(`Ошибка запуска: ${String(e)}`);
   }
@@ -449,7 +520,7 @@ function setupEventListeners() {
     const stage = p.stage || "";
     const msg = p.message || "";
     if (msg) logLine(`[${stage}] ${msg}`);
-    if (stage) els.sideTask.textContent = msg || stage;
+    if (stage) setSideTask(msg || stage);
 
     if (stage === "error" || stage === "stopped") {
       busyInstance = null;
@@ -457,7 +528,7 @@ function setupEventListeners() {
       renderModpacks();
       if (stage === "error") setStatus(msg, "error");
       else setStatus(msg || "Игра закрыта.", "ok");
-      if (stage === "stopped") els.sideTask.textContent = "Ожидание";
+      if (stage === "stopped") setSideTask("Ожидание");
     } else {
       setStatus(msg, "");
       if (stage === "running") {
@@ -493,6 +564,8 @@ function applyDemoData() {
     nickname: "Niko",
     source_url: "https://example.com/modpacks/",
     poll_interval_secs: 60,
+    min_memory_mb: 512,
+    max_memory_mb: 12288,
     installed: [],
   };
   remoteModpacks = [
@@ -524,7 +597,17 @@ async function init() {
     config = await invoke("get_config");
   } catch (e) {
     setStatus(`Ошибка загрузки конфига: ${String(e)}`, "error");
-    config = { nickname: null, source_url: "", poll_interval_secs: 60, installed: [] };
+    config = { nickname: null, source_url: "", poll_interval_secs: 60, min_memory_mb: 512, max_memory_mb: 4096, installed: [] };
+  }
+
+  // Панель "СТАТУС" (ник/источник/задача/лог) — только в dev-сборке.
+  // В release панель скрывается, центр остаётся свободным для фона.
+  try {
+    const dev = await invoke("is_dev_build");
+    if (!dev) els.layout.classList.add("no-side");
+  } catch {
+    // Команда недоступна (старый бэкенд) — считаем релизом и скрываем панель.
+    els.layout.classList.add("no-side");
   }
 
   updateUI();
