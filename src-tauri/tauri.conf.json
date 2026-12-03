@@ -11,10 +11,11 @@
     "windows": [
       {
         "title": "RaveLauncher",
-        "width": 1040,
-        "height": 680,
-        "minWidth": 900,
-        "minHeight": 560,
+        "width": 2200,
+        "height": 1400,
+        "minWidth": 1500,
+        "minHeight": 900,
+        "maximized": true,
         "resizable": true,
         "decorations": true,
         "backgroundColor": "#000000"
