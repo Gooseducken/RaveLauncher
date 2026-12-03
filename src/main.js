@@ -95,10 +95,11 @@ function updateUI() {
 /* ---------- Фон под выбранную сборку ---------- */
 
 /* Цепочка фолбэков, если у сборки нет своего фона:
-   1) ./background.png   (можно положить свою картинку рядом с index.html)
-   2) ./background.svg   (встроенный плейсхолдер в стиле WM)
-   3) градиент           (если ни одного файла нет) */
-const FALLBACK_BGS = ["./background.png", "./background.svg"];
+   1) ./background.png            (свой файл рядом с index.html)
+   2) ./assets/background.png     (плейсхолдер в папке assets)
+   3) ./background.svg            (встроенный плейсхолдер в стиле WM)
+   4) градиент                    (если ни одного файла нет) */
+const FALLBACK_BGS = ["./background.png", "./assets/background.png", "./background.svg"];
 let currentBg = null;
 
 function applyBackground(src) {
