@@ -1,16 +1,15 @@
 /* ============================================================
    RaveLauncher — тема "The World Machine" (OneShot)
-   Фиолетовая палитра, пиксельный шрифт Volter, стеклянные панели
+   Фиолетовая палитра, пиксельный шрифт Bit Cell, стеклянные панели
    ============================================================ */
 
-/* Пиксельный шрифт Volter (Goldfish) — положи файл сюда:
-   ./fonts/Volter.ttf  (или ./fonts/Volter.woff2)
-   Кириллица, которой нет в Volter, автоматически уйдет в
-   резервный моноширинный шрифт — ничего не сломается. */
+/* Пиксельный шрифт Bit Cell (memesbruh03) — лежит в ./fonts/.
+   Если в шрифте нет нужных глифов (например, кириллицы),
+   такой текст автоматически уйдёт в резервный моноширинный
+   шрифт — ничего не сломается. */
 @font-face {
-  font-family: "Volter";
-  src: url("./fonts/Volter.woff2") format("woff2"),
-       url("./fonts/Volter.ttf") format("truetype");
+  font-family: "Bit Cell";
+  src: url("./fonts/bitcell_memesbruh03.ttf") format("truetype");
   font-display: swap;
 }
 
@@ -32,7 +31,7 @@
   --ok: #7dffb2;
   --radius: 2px;
   --shadow: 0 0 0 1px rgba(178, 107, 255, 0.12), 0 0 24px rgba(178, 107, 255, 0.1);
-  --font: "Volter", "Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", system-ui, monospace;
+  --font: "Bit Cell", "Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", system-ui, monospace;
   font-family: var(--font);
   color: var(--text);
   background: var(--bg);
