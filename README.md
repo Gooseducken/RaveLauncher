@@ -27,7 +27,7 @@
 
 ### Шрифт
 
-Интерфейс использует пиксельный шрифт Volter (Goldfish). Положите файл шрифта в `src/fonts/Volter.ttf` (или `Volter.woff2`) — подключение уже прописано в `styles.css`. Кириллицы в Volter нет, поэтому русский текст автоматически отрисуется резервным моноширинным шрифтом.
+Интерфейс использует пиксельный шрифт Bit Cell — файл `src/fonts/bitcell_memesbruh03.ttf`, подключение прописано в `styles.css` (`@font-face "Bit Cell"` + переменная `--font`). Если в шрифте нет нужных глифов (например, кириллицы), такой текст автоматически отрисуется резервным моноширинным шрифтом (Cascadia Mono / Consolas), ничего не сломается.
 
 ## Как настроить источник модпаков
 
@@ -130,7 +130,7 @@ npm run tauri build
   - `index.html`, `styles.css`, `main.js` — интерфейс The World Machine
   - `assets/background.png` — плейсхолдер фона; при желании положите свой `background.png` рядом с `index.html`
   - `background.svg` — встроенный фолбэк-фон в стиле WM
-  - `fonts/` — пиксельный шрифт Volter (добавляется вручную, см. README.txt)
+  - `fonts/bitcell_memesbruh03.ttf` — пиксельный шрифт Bit Cell (см. README.txt)
 - `src-tauri/` — Tauri/Rust backend
   - `src/config.rs` — конфиг (ник, источник, память Java, установленные модпаки)
   - `src/source.rs` — получение списка модпаков из удалённого источника
