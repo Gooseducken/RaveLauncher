@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
-use lighty_launcher::launch::installer::Installer;
-use lighty_launcher::loaders::version_metadata::VersionMetaData;
+use lighty_launcher::launch::Installer;
+use lighty_launcher::loaders::VersionMetaData;
 use lighty_launcher::prelude::*;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -106,13 +106,13 @@ impl LauncherManager {
 
         let manager = self.clone();
         let app2 = app.clone();
-        let pids = self.pids.clone();
+        let instance_name_task = instance_name.clone();
 
         tauri::async_runtime::spawn(async move {
             let result = run_instance(
                 &manager,
                 &app2,
-                &instance_name,
+                &instance_name_task,
                 &nickname,
                 &mrpack_url,
                 min_memory_mb,
@@ -120,10 +120,10 @@ impl LauncherManager {
             )
             .await;
             let mut inner = manager.inner.lock().await;
-            inner.installing.remove(&instance_name);
-            inner.running.remove(&instance_name);
+            inner.installing.remove(&instance_name_task);
+            inner.running.remove(&instance_name_task);
             drop(inner);
-            manager.pids.lock().await.remove(&instance_name);
+            manager.pids.lock().await.remove(&instance_name_task);
 
             match result {
                 Ok(_) => {
@@ -133,7 +133,7 @@ impl LauncherManager {
                     let _ = app2.emit(
                         "launch-status",
                         LaunchStatus {
-                            instance: instance_name,
+                            instance: instance_name_task,
                             stage: "error".into(),
                             message: format!("{e:#}"),
                             progress: None,
@@ -173,20 +173,21 @@ impl LauncherManager {
 
         let manager = self.clone();
         let app2 = app.clone();
+        let instance_name_task = instance_name.clone();
+
+        emit_install_status(&app, &instance_name, "preparing", "Подготовка установки...", Some(0.0));
 
         tauri::async_runtime::spawn(async move {
-            let result = run_install(&app2, &instance_name, &mrpack_url).await;
+            let result = run_install(&app2, &instance_name_task, &mrpack_url).await;
             let mut inner = manager.inner.lock().await;
-            inner.installing.remove(&instance_name);
+            inner.installing.remove(&instance_name_task);
             drop(inner);
 
             match result {
-                Ok(_) => emit_install_status(&app2, &instance_name, "done", "Установка завершена", Some(1.0)),
-                Err(e) => emit_install_status(&app2, &instance_name, "error", format!("{e:#}"), None),
+                Ok(_) => emit_install_status(&app2, &instance_name_task, "done", "Установка завершена", Some(1.0)),
+                Err(e) => emit_install_status(&app2, &instance_name_task, "error", format!("{e:#}"), None),
             }
         });
-
-        emit_install_status(&app, &instance_name, "preparing", "Подготовка установки...", Some(0.0));
         Ok(())
     }
 }
