@@ -21,6 +21,13 @@ fn get_config(state: tauri::State<'_, AppData>) -> Result<AppConfig, String> {
     Ok(cfg.clone())
 }
 
+/// Панель "СТАТУС" (лог, задача) показывается только в dev-сборке;
+/// в release фронтенд скрывает её по результату этой команды.
+#[tauri::command]
+fn is_dev_build() -> bool {
+    cfg!(debug_assertions)
+}
+
 #[tauri::command]
 fn set_nickname(nickname: String, state: tauri::State<'_, AppData>) -> Result<AppConfig, String> {
     let nick = nickname.trim().to_string();
@@ -40,6 +47,20 @@ fn set_nickname(nickname: String, state: tauri::State<'_, AppData>) -> Result<Ap
 fn set_source_url(url: String, state: tauri::State<'_, AppData>) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
     cfg.source_url = url.trim().to_string();
+    config::save(&state.data_dir, &cfg).map_err(|e| format!("{e:#}"))?;
+    Ok(cfg.clone())
+}
+
+/// Память Java: min = -Xms, max = -Xmx (в MiB).
+/// Значения зажимаются в [256; 32768], min > max меняются местами.
+#[tauri::command]
+fn set_memory(min_mb: u32, max_mb: u32, state: tauri::State<'_, AppData>) -> Result<AppConfig, String> {
+    let min = min_mb.clamp(config::MIN_MEMORY_LIMIT_MB, config::MAX_MEMORY_LIMIT_MB);
+    let max = max_mb.clamp(config::MIN_MEMORY_LIMIT_MB, config::MAX_MEMORY_LIMIT_MB);
+    let (min, max) = if min > max { (max, min) } else { (min, max) };
+    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+    cfg.min_memory_mb = min;
+    cfg.max_memory_mb = max;
     config::save(&state.data_dir, &cfg).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.clone())
 }
@@ -72,14 +93,14 @@ async fn launch_modpack(
     modpack: RemoteModpack,
     state: tauri::State<'_, AppData>,
 ) -> Result<(), String> {
-    let (nickname, data_dir) = {
+    let (nickname, min_mem, max_mem, data_dir) = {
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
         let nick = cfg
             .nickname
             .clone()
             .filter(|n| !n.trim().is_empty())
             .ok_or_else(|| "Nickname is not set".to_string())?;
-        (nick, state.data_dir.clone())
+        (nick, cfg.min_memory_mb, cfg.max_memory_mb, state.data_dir.clone())
     };
 
     let instance_name = sanitize_instance_name(&modpack.name, &modpack.id);
@@ -128,7 +149,7 @@ async fn launch_modpack(
 
     let launcher = state.launcher.clone();
     launcher
-        .launch_instance(app, instance_name, nickname, download_url)
+        .launch_instance(app, instance_name, nickname, download_url, min_mem, max_mem)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -183,6 +204,8 @@ pub fn run() {
             get_config,
             set_nickname,
             set_source_url,
+            set_memory,
+            is_dev_build,
             list_remote_modpacks,
             list_installed,
             launch_modpack,

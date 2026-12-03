@@ -3,12 +3,20 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Границы памяти Java (MiB), доступны в настройках лаунчера.
+pub const MIN_MEMORY_LIMIT_MB: u32 = 256;
+pub const MAX_MEMORY_LIMIT_MB: u32 = 32768;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub nickname: Option<String>,
     pub source_url: String,
     pub poll_interval_secs: u64,
+    /// Начальный размер heap Java, MiB (-Xms).
+    pub min_memory_mb: u32,
+    /// Предел heap Java, MiB (-Xmx).
+    pub max_memory_mb: u32,
     pub installed: Vec<InstalledModpack>,
 }
 
@@ -18,6 +26,8 @@ impl Default for AppConfig {
             nickname: None,
             source_url: String::new(),
             poll_interval_secs: 60,
+            min_memory_mb: 512,
+            max_memory_mb: 4096,
             installed: Vec::new(),
         }
     }
