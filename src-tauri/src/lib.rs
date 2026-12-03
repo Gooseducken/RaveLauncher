@@ -3,7 +3,7 @@ mod launcher;
 mod source;
 
 use config::{AppConfig, InstalledModpack};
-use launcher::LauncherManager;
+use launcher::{LauncherManager, LauncherSnapshot};
 use source::RemoteModpack;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -87,65 +87,112 @@ fn get_modpack_background(download_url: String) -> Option<String> {
     launcher::get_cached_background(&download_url)
 }
 
+/// Запущенные и устанавливаемые в данный момент инстансы (для восстановления
+/// состояния UI после перезапуска лаунчера).
+#[tauri::command]
+async fn launcher_state(state: tauri::State<'_, AppData>) -> Result<LauncherSnapshot, String> {
+    Ok(state.launcher.snapshot().await)
+}
+
+/// Закрыть запущенную игру (кнопка "ЗАКРЫТЬ"): SIGTERM/taskkill по PID,
+/// который мы запомнили из события lighty InstanceLaunched.
+#[tauri::command]
+async fn kill_instance(instance_name: String, state: tauri::State<'_, AppData>) -> Result<(), String> {
+    state
+        .launcher
+        .kill_instance(&instance_name)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Если удалённый маркер сборки изменился — добавляем cache-bust (rl=),
+/// чтобы lighty перекачал архив и переустановил сборку.
+fn resolve_download_url(state: &tauri::State<'_, AppData>, modpack: &RemoteModpack) -> String {
+    let cfg = match state.config.lock() {
+        Ok(c) => c,
+        Err(_) => return modpack.download_url.clone(),
+    };
+    let prev_marker = cfg
+        .installed
+        .iter()
+        .find(|i| i.id == modpack.id)
+        .and_then(|i| i.remote_marker.clone());
+    let changed = match (&prev_marker, &modpack.modified) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    };
+    if !changed {
+        return modpack.download_url.clone();
+    }
+    let sep = if modpack.download_url.contains('?') { "&" } else { "?" };
+    let marker = modpack
+        .modified
+        .clone()
+        .unwrap_or_else(|| chrono::Utc::now().timestamp().to_string());
+    let safe_marker: String = marker.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("{}{}rl={}", modpack.download_url, sep, safe_marker)
+}
+
+/// Записать сборку как установленную в конфиг.
+fn record_installed(
+    state: &tauri::State<'_, AppData>,
+    modpack: &RemoteModpack,
+    instance_name: &str,
+) -> Result<(), String> {
+    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+    let record = InstalledModpack {
+        id: modpack.id.clone(),
+        name: modpack.name.clone(),
+        instance_name: instance_name.to_string(),
+        download_url: modpack.download_url.clone(),
+        file_name: modpack.file_name.clone(),
+        installed_at: chrono::Utc::now().to_rfc3339(),
+        remote_marker: modpack.modified.clone(),
+    };
+    if let Some(existing) = cfg.installed.iter_mut().find(|i| i.id == modpack.id) {
+        *existing = record;
+    } else {
+        cfg.installed.push(record);
+    }
+    config::save(&state.data_dir, &cfg).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_modpack(
+    app: tauri::AppHandle,
+    modpack: RemoteModpack,
+    state: tauri::State<'_, AppData>,
+) -> Result<(), String> {
+    let instance_name = sanitize_instance_name(&modpack.name, &modpack.id);
+    let download_url = resolve_download_url(&state, &modpack);
+    record_installed(&state, &modpack, &instance_name)?;
+
+    let launcher = state.launcher.clone();
+    launcher
+        .install_pack(app, instance_name, download_url)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn launch_modpack(
     app: tauri::AppHandle,
     modpack: RemoteModpack,
     state: tauri::State<'_, AppData>,
 ) -> Result<(), String> {
-    let (nickname, min_mem, max_mem, data_dir) = {
+    let (nickname, min_mem, max_mem) = {
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
         let nick = cfg
             .nickname
             .clone()
             .filter(|n| !n.trim().is_empty())
             .ok_or_else(|| "Nickname is not set".to_string())?;
-        (nick, cfg.min_memory_mb, cfg.max_memory_mb, state.data_dir.clone())
+        (nick, cfg.min_memory_mb, cfg.max_memory_mb)
     };
 
     let instance_name = sanitize_instance_name(&modpack.name, &modpack.id);
-
-    // Detect update: if remote marker changed, bust lighty's URL-based cache.
-    let download_url = {
-        let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        let prev_marker = cfg
-            .installed
-            .iter()
-            .find(|i| i.id == modpack.id)
-            .and_then(|i| i.remote_marker.clone());
-        let changed = match (&prev_marker, &modpack.modified) {
-            (Some(a), Some(b)) => a != b,
-            _ => false,
-        };
-        if changed {
-            let sep = if modpack.download_url.contains('?') { "&" } else { "?" };
-            let marker = modpack.modified.clone().unwrap_or_else(|| chrono::Utc::now().timestamp().to_string());
-            let safe_marker: String = marker.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-            format!("{}{}rl={}", modpack.download_url, sep, safe_marker)
-        } else {
-            modpack.download_url.clone()
-        }
-    };
-
-    // Update installed record
-    {
-        let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
-        let record = InstalledModpack {
-            id: modpack.id.clone(),
-            name: modpack.name.clone(),
-            instance_name: instance_name.clone(),
-            download_url: modpack.download_url.clone(),
-            file_name: modpack.file_name.clone(),
-            installed_at: chrono::Utc::now().to_rfc3339(),
-            remote_marker: modpack.modified.clone(),
-        };
-        if let Some(existing) = cfg.installed.iter_mut().find(|i| i.id == modpack.id) {
-            *existing = record;
-        } else {
-            cfg.installed.push(record);
-        }
-        config::save(&data_dir, &cfg).map_err(|e| format!("{e:#}"))?;
-    }
+    let download_url = resolve_download_url(&state, &modpack);
+    record_installed(&state, &modpack, &instance_name)?;
 
     let launcher = state.launcher.clone();
     launcher
@@ -209,6 +256,9 @@ pub fn run() {
             list_remote_modpacks,
             list_installed,
             launch_modpack,
+            install_modpack,
+            kill_instance,
+            launcher_state,
             get_modpack_background,
         ])
         .run(tauri::generate_context!())
