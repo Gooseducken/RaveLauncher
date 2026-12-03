@@ -27,7 +27,7 @@
         </div>
       </div>
 
-      <main class="layout">
+      <main class="layout" id="layout-main">
         <!-- ЛЕВО: список модпаков -->
         <section class="panel panel-main">
           <div class="panel-header">
@@ -51,7 +51,11 @@
           </div>
         </section>
 
-        <!-- ПРАВО: статус -->
+        <!-- ЦЕНТР: свободная зона — сквозь неё виден фон выбранной сборки -->
+        <div class="layout-center" aria-hidden="true"></div>
+
+        <!-- ПРАВО: статус и лог. Показывается только в dev-сборке
+             (main.js вызывает is_dev_build, в release панель скрывается). -->
         <aside class="panel panel-side">
           <div class="panel-header">
             <div class="panel-title">СТАТУС</div>

@@ -43,6 +43,8 @@ impl LauncherManager {
         instance_name: String,
         nickname: String,
         mrpack_url: String,
+        min_memory_mb: u32,
+        max_memory_mb: u32,
     ) -> Result<()> {
         {
             let mut inner = self.inner.lock().await;
@@ -58,7 +60,7 @@ impl LauncherManager {
 
         tauri::async_runtime::spawn(async move {
             let result =
-                run_instance(&app2, &instance_name, &nickname, &mrpack_url).await;
+                run_instance(&app2, &instance_name, &nickname, &mrpack_url, min_memory_mb, max_memory_mb).await;
             let mut inner = manager.inner.lock().await;
             inner.installing.remove(&instance_name);
             inner.running.remove(&instance_name);
@@ -113,6 +115,8 @@ async fn run_instance(
     instance_name: &str,
     nickname: &str,
     mrpack_url: &str,
+    min_memory_mb: u32,
+    max_memory_mb: u32,
 ) -> Result<()> {
     emit_status(app, instance_name, "preparing", "Initializing...", Some(0.0));
 
@@ -185,9 +189,14 @@ async fn run_instance(
 
     emit_status(app, instance_name, "launching", "Launching Minecraft...", Some(0.9));
 
+    // Память Java из настроек лаунчера: -Xms (минимум) и -Xmx (максимум), MiB.
     let result = instance
         .launch(&profile, JavaDistribution::Temurin)
         .with_event_bus(&event_bus)
+        .with_jvm_options()
+        .set("Xmx", format!("{max_memory_mb}M"))
+        .set("Xms", format!("{min_memory_mb}M"))
+        .done()
         .run()
         .await;
 
