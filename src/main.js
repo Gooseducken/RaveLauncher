@@ -1,5 +1,29 @@
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+/* ============================================================
+   RaveLauncher — The World Machine edition
+   Логика 1:1 с оригиналом: все invoke-команды и события Tauri
+   сохранены. Изменения: выбор сборки кликом + большая кнопка
+   "ИГРАТЬ" снизу + фоновая картинка под выбранную сборку
+   (команда get_modpack_background, фолбэк — ./background.png).
+   ============================================================ */
+
+const { invoke, listen } = (() => {
+  // Мягкий мост: в браузере (вне Tauri) интерфейс не падает,
+  // а команды просто возвращают ошибку.
+  if (window.__TAURI__) {
+    return {
+      invoke: window.__TAURI__.core.invoke,
+      listen: window.__TAURI__.event.listen,
+    };
+  }
+  return {
+    invoke: async (cmd) => {
+      throw `Tauri bridge недоступен (команда: ${cmd})`;
+    },
+    listen: async () => {},
+  };
+})();
+
+const DEMO = new URLSearchParams(window.location.search).has("demo");
 
 const els = {
   nicknameDisplay: document.getElementById("nickname-display"),
@@ -9,7 +33,6 @@ const els = {
   sourceLabel: document.getElementById("source-label"),
   statusBar: document.getElementById("status-bar"),
   modpackList: document.getElementById("modpack-list"),
-  emptyState: document.getElementById("empty-state"),
   logOutput: document.getElementById("log-output"),
   refreshBtn: document.getElementById("refresh-btn"),
   settingsBtn: document.getElementById("settings-btn"),
@@ -17,12 +40,20 @@ const els = {
   modalTitle: document.getElementById("modal-title"),
   modalBody: document.getElementById("modal-body"),
   modalActions: document.getElementById("modal-actions"),
+  // Новые элементы World Machine UI
+  playBig: document.getElementById("play-big"),
+  selectedLabel: document.getElementById("selected-label"),
+  bgImage: document.getElementById("bg-image"),
 };
 
 let config = null;
 let remoteModpacks = [];
 let busyInstance = null;
 let pollTimer = null;
+let selectedModpack = null;
+const bgCache = new Map(); // id модпака -> data:image/png;base64,...
+
+/* ---------- Утилиты ---------- */
 
 function escapeHtml(s) {
   return String(s)
@@ -34,7 +65,6 @@ function escapeHtml(s) {
 
 function setStatus(message, type = "") {
   if (!message) {
-    els.statusBar.classList.add("hidden");
     els.statusBar.textContent = "";
     els.statusBar.className = "status-bar hidden";
     return;
@@ -47,7 +77,6 @@ function logLine(line) {
   const ts = new Date().toLocaleTimeString();
   const prev = els.logOutput.textContent;
   const next = (prev ? prev + "\n" : "") + `[${ts}] ${line}`;
-  // Keep last ~200 lines
   const lines = next.split("\n");
   els.logOutput.textContent = lines.slice(-200).join("\n");
   els.logOutput.scrollTop = els.logOutput.scrollHeight;
@@ -62,6 +91,56 @@ function updateUI() {
   els.sideSource.textContent = src || "—";
   els.sourceLabel.textContent = src ? src : "Источник не настроен";
 }
+
+/* ---------- Фон под выбранную сборку ---------- */
+
+function applyBackground(src) {
+  const target = src || "./background.png"; // фолбэк — заглушка
+  if (els.bgImage.src.endsWith(target) && !els.bgImage.classList.contains("is-loading")) return;
+  els.bgImage.classList.add("is-loading");
+  els.bgImage.onload = () => els.bgImage.classList.remove("is-loading");
+  els.bgImage.onerror = () => {
+    // файла фона нет вообще — остаётся градиентный фон
+    els.bgImage.classList.remove("is-loading");
+    els.bgImage.style.display = "none";
+  };
+  els.bgImage.style.display = "";
+  els.bgImage.src = target;
+}
+
+async function setBackgroundForModpack(mp) {
+  // Порядок: кэш -> команда Rust get_modpack_background -> заглушка.
+  if (!mp) {
+    applyBackground(null);
+    return;
+  }
+  if (bgCache.has(mp.id)) {
+    applyBackground(bgCache.get(mp.id));
+    return;
+  }
+  const url = mp.download_url || mp.url || mp.file_path || null;
+  if (!url) {
+    logLine(`У сборки «${mp.name}» нет download_url — используется заглушка фона.`);
+    applyBackground(null);
+    return;
+  }
+  try {
+    const dataUrl = await invoke("get_modpack_background", { downloadUrl: url });
+    if (dataUrl && typeof dataUrl === "string") {
+      bgCache.set(mp.id, dataUrl);
+      applyBackground(dataUrl);
+      logLine(`Фон сборки «${mp.name}» загружен.`);
+    } else {
+      // background.png в сборке не найден — оставляем заглушку
+      applyBackground(null);
+    }
+  } catch (e) {
+    logLine(`Фон сборки «${mp.name}» не получен — используется заглушка.`);
+    applyBackground(null);
+  }
+}
+
+/* ---------- Модалки ---------- */
 
 function showModal(title, bodyHtml, actionsHtml) {
   els.modalTitle.textContent = title;
@@ -138,7 +217,7 @@ function openSettingsModal() {
         <input id="settings-nick" type="text" maxlength="32" value="${escapeHtml(nick)}" autocomplete="off" />
       </div>
       <div class="field">
-        <label for="settings-source">Источник модпаков (URL или путь)</label>
+        <label for="settings-source">Источник сборок (URL или путь)</label>
         <input id="settings-source" type="text" value="${escapeHtml(src)}" placeholder="https://example.com/modpacks/ или https://.../manifest.json" autocomplete="off" />
         <div class="hint">
           Поддерживаются: URL на manifest.json, HTTP-папка с .mrpack файлами (autoindex), публичная папка Google Drive, локальный путь к папке.
@@ -173,6 +252,33 @@ function openSettingsModal() {
   });
 }
 
+/* ---------- Выбор и запуск сборок ---------- */
+
+function updatePlayButton() {
+  if (busyInstance) {
+    els.playBig.disabled = true;
+    els.playBig.querySelector(".play-big-text").textContent = "ЗАПУСК...";
+    return;
+  }
+  els.playBig.disabled = !selectedModpack;
+  els.playBig.querySelector(".play-big-text").textContent = "ИГРАТЬ";
+}
+
+function selectModpack(mp, { silent = false } = {}) {
+  selectedModpack = mp;
+  els.selectedLabel.textContent = mp ? mp.name : "— ничего не выбрано —";
+  updatePlayButton();
+  renderModpacks();
+  if (mp && !silent) {
+    logLine(`Выбрана сборка: ${mp.name}`);
+  }
+  if (mp) {
+    setBackgroundForModpack(mp);
+  } else {
+    applyBackground(null);
+  }
+}
+
 function renderModpacks() {
   const list = els.modpackList;
   list.innerHTML = "";
@@ -181,51 +287,44 @@ function renderModpacks() {
     const empty = document.createElement("div");
     empty.className = "empty-state";
     empty.innerHTML = `
-      <div class="empty-icon">◇</div>
-      <div class="empty-title">Нет модпаков</div>
+      <div class="empty-icon"><span class="sun sun-dim"></span></div>
+      <div class="empty-title">Нет сборок</div>
       <div class="empty-text">${
         config?.source_url
           ? "В источнике не найдено .mrpack файлов. Проверьте URL или формат манифеста."
-          : "Укажите источник в настройках, чтобы загрузить список модпаков."
+          : "Укажите источник в настройках, чтобы загрузить список сборок."
       }</div>
     `;
     list.appendChild(empty);
     return;
   }
 
-  for (const mp of remoteModpacks) {
+  remoteModpacks.forEach((mp, i) => {
     const card = document.createElement("div");
     card.className = "modpack-card";
+    if (selectedModpack && mp.id === selectedModpack.id) card.classList.add("selected");
+    if (busyInstance) card.classList.add("busy");
 
-    const info = document.createElement("div");
-    const metaParts = [`<span>${escapeHtml(mp.file_name || "")}</span>`];
+    const metaParts = [`<span>${String(i + 1).padStart(2, "0")}</span>`, `<span>${escapeHtml(mp.file_name || "")}</span>`];
     if (mp.size) metaParts.push(`<span>${formatBytes(mp.size)}</span>`);
-    info.innerHTML = `
-      <div class="modpack-name">${escapeHtml(mp.name)}</div>
-      <div class="modpack-meta">${metaParts.join("")}</div>
-    `;
 
-    const btn = document.createElement("button");
-    btn.className = "play-btn primary";
-    btn.textContent = busyInstance ? "Занято..." : "Играть";
-    btn.disabled = !!busyInstance;
-    btn.addEventListener("click", () => launchModpack(mp));
+    const name = document.createElement("div");
+    name.className = "modpack-name";
+    name.textContent = mp.name;
 
-    card.appendChild(info);
-    card.appendChild(btn);
+    const meta = document.createElement("div");
+    meta.className = "modpack-meta";
+    meta.innerHTML = metaParts.join("");
+
+    card.appendChild(name);
+    card.appendChild(meta);
+    card.addEventListener("click", () => {
+      if (busyInstance) return;
+      if (selectedModpack?.id === mp.id) return;
+      selectModpack(mp);
+    });
     list.appendChild(card);
-
-    // Apply mrpack background.png if cached
-    invoke("get_modpack_background", { downloadUrl: mp.download_url })
-      .then((bg) => {
-        if (bg) {
-          card.classList.add("has-bg");
-          card.style.backgroundImage = `url("${bg}")`;
-        }
-      })
-      .catch(() => {});
-
-  }
+  });
 }
 
 function formatBytes(bytes) {
@@ -240,29 +339,43 @@ function formatBytes(bytes) {
 async function refreshModpacks(silent = false) {
   if (!config?.source_url) {
     remoteModpacks = [];
+    selectedModpack = null;
+    els.selectedLabel.textContent = "— ничего не выбрано —";
+    updatePlayButton();
     renderModpacks();
     if (!silent) setStatus("Источник не настроен. Откройте настройки и укажите URL.", "error");
     return;
   }
   if (!silent) {
-    setStatus("Проверяю источник модпаков...", "");
-    logLine("Обновление списка модпаков...");
+    setStatus("Проверяю источник сборок...", "");
+    logLine("Обновление списка сборок...");
   }
   els.refreshBtn.disabled = true;
   try {
     remoteModpacks = await invoke("list_remote_modpacks");
-    renderModpacks();
-    if (!silent) {
-      setStatus(`Найдено модпаков: ${remoteModpacks.length}`, "ok");
-      logLine(`Найдено модпаков: ${remoteModpacks.length}`);
+    // Сбросить выбор, если выбранная сборка пропала из списка
+    if (selectedModpack && !remoteModpacks.some((m) => m.id === selectedModpack.id)) {
+      selectedModpack = null;
+      els.selectedLabel.textContent = "— ничего не выбрано —";
+      applyBackground(null);
+    }
+    // Автовыбор первой сборки, если ничего не выбрано
+    if (!selectedModpack && remoteModpacks.length) {
+      selectModpack(remoteModpacks[0], { silent: true });
     } else {
-      // In silent mode only update status if it was a neutral "checking" message; keep it quiet.
+      renderModpacks();
+    }
+    updatePlayButton();
+    if (!silent) {
+      setStatus(`Найдено сборок: ${remoteModpacks.length}`, "ok");
+      logLine(`Найдено сборок: ${remoteModpacks.length}`);
     }
   } catch (e) {
     if (!silent) setStatus(`Ошибка источника: ${String(e)}`, "error");
     logLine(`Ошибка источника: ${String(e)}`);
     remoteModpacks = [];
     renderModpacks();
+    updatePlayButton();
   } finally {
     els.refreshBtn.disabled = false;
   }
@@ -275,6 +388,7 @@ async function launchModpack(mp) {
     return;
   }
   busyInstance = mp.id;
+  updatePlayButton();
   renderModpacks();
   els.sideTask.textContent = `Запуск: ${mp.name}`;
   setStatus(`Запуск ${mp.name}...`, "");
@@ -284,6 +398,7 @@ async function launchModpack(mp) {
     await invoke("launch_modpack", { modpack: mp });
   } catch (e) {
     busyInstance = null;
+    updatePlayButton();
     renderModpacks();
     els.sideTask.textContent = "Ошибка";
     setStatus(`Ошибка запуска: ${String(e)}`, "error");
@@ -291,12 +406,23 @@ async function launchModpack(mp) {
   }
 }
 
+/* ---------- События ---------- */
+
 function setupEventListeners() {
   els.modalOverlay.addEventListener("click", (e) => {
     if (e.target === els.modalOverlay) hideModal();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !els.modalOverlay.classList.contains("hidden")) hideModal();
+  });
+
+  // Большая кнопка "ИГРАТЬ" запускает выбранную сборку
+  els.playBig.addEventListener("click", () => {
+    if (!selectedModpack) {
+      setStatus("Сначала выберите сборку в списке слева.", "error");
+      return;
+    }
+    launchModpack(selectedModpack);
   });
 
   listen("launch-status", (event) => {
@@ -308,6 +434,7 @@ function setupEventListeners() {
 
     if (stage === "error" || stage === "stopped") {
       busyInstance = null;
+      updatePlayButton();
       renderModpacks();
       if (stage === "error") setStatus(msg, "error");
       else setStatus(msg || "Игра закрыта.", "ok");
@@ -321,7 +448,6 @@ function setupEventListeners() {
     const p = event.payload || {};
     const line = p.line || "";
     if (!line) return;
-    // Avoid flooding UI log with every MC line; show only important ones.
     if (/ERROR|WARN|Exception|Failed/i.test(line)) {
       logLine(line.slice(0, 300));
     }
@@ -336,11 +462,39 @@ function startPolling() {
   }, secs * 1000);
 }
 
+/* ---------- Демо-режим (?demo в адресе, вне Tauri) ---------- */
+
+function applyDemoData() {
+  config = {
+    nickname: "Niko",
+    source_url: "https://example.com/modpacks/",
+    poll_interval_secs: 60,
+    installed: [],
+  };
+  remoteModpacks = [
+    { id: "demo-1", name: "WM: Refuge of the Machine", file_name: "wm_refuge_v1.2.mrpack", size: 214 * 1024 * 1024, download_url: "" },
+    { id: "demo-2", name: "Solstice: Barrens Edition", file_name: "solstice_barrens_v0.9.mrpack", size: 156 * 1024 * 1024, download_url: "" },
+    { id: "demo-3", name: "The Tower — Ascent", file_name: "tower_ascent_v2.0.mrpack", size: 342 * 1024 * 1024, download_url: "" },
+  ];
+}
+
+/* ---------- Старт ---------- */
+
 async function init() {
   setupEventListeners();
 
   els.refreshBtn.addEventListener("click", () => refreshModpacks(false));
   els.settingsBtn.addEventListener("click", openSettingsModal);
+
+  if (DEMO) {
+    applyDemoData();
+    updateUI();
+    renderModpacks();
+    selectModpack(remoteModpacks[0], { silent: true });
+    updatePlayButton();
+    logLine("Демо-режим: данные не настоящие. Запустите через Tauri для реальной работы.");
+    return;
+  }
 
   try {
     config = await invoke("get_config");
@@ -351,6 +505,7 @@ async function init() {
 
   updateUI();
   renderModpacks();
+  updatePlayButton();
 
   if (!config.nickname) {
     openNicknameModal(true);
@@ -359,7 +514,7 @@ async function init() {
   }
 
   startPolling();
-  logLine("RaveLauncher готов");
+  logLine("RaveLauncher готов. Мир существует, пока ты смотришь на него.");
 }
 
 init().catch((e) => {
