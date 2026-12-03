@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RaveLauncher</title>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+  <body>
+    <div id="app">
+      <div class="titlebar">
+        <div class="brand">
+          <span class="brand-mark">◆</span>
+          <span class="brand-name">RAVEL AUNCHER</span>
+        </div>
+        <div class="titlebar-right">
+          <span id="nickname-display" class="nick-display"></span>
+          <button id="settings-btn" class="ghost-btn" title="Настройки">⚙</button>
+        </div>
+      </div>
+
+      <main class="layout">
+        <section class="panel panel-main">
+          <div class="panel-header">
+            <div>
+              <div class="panel-title">МОДПАКИ</div>
+              <div class="panel-subtitle" id="source-label">Источник не настроен</div>
+            </div>
+            <div class="panel-actions">
+              <button id="refresh-btn" class="btn">Обновить</button>
+            </div>
+          </div>
+
+          <div id="status-bar" class="status-bar hidden"></div>
+
+          <div id="modpack-list" class="modpack-list">
+            <div class="empty-state" id="empty-state">
+              <div class="empty-icon">◇</div>
+              <div class="empty-title">Нет модпаков</div>
+              <div class="empty-text">Укажите источник в настройках, чтобы загрузить список модпаков.</div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel panel-side">
+          <div class="panel-header">
+            <div class="panel-title">СТАТУС</div>
+          </div>
+          <div class="side-content">
+            <div class="info-block">
+              <div class="info-label">Никнейм</div>
+              <div id="side-nick" class="info-value">—</div>
+            </div>
+            <div class="info-block">
+              <div class="info-label">Источник</div>
+              <div id="side-source" class="info-value info-value-small">—</div>
+            </div>
+            <div class="info-block">
+              <div class="info-label">Текущая задача</div>
+              <div id="side-task" class="info-value">Ожидание</div>
+            </div>
+            <div class="info-block log-block">
+              <div class="info-label">Лог</div>
+              <pre id="log-output" class="log-output"></pre>
+            </div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <div id="modal-overlay" class="modal-overlay hidden">
+      <div class="modal" id="modal">
+        <div class="modal-title" id="modal-title"></div>
+        <div class="modal-body" id="modal-body"></div>
+        <div class="modal-actions" id="modal-actions"></div>
+      </div>
+    </div>
+  </body>
+</html>

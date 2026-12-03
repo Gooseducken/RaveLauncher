@@ -1,0 +1,50 @@
+[package]
+name = "ravelauncher"
+version = "0.1.0"
+description = "RaveLauncher - automated Minecraft modpack launcher"
+authors = ["you"]
+edition = "2024"
+
+[lib]
+name = "ravelauncher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "cookies"] }
+uuid = { version = "1", features = ["v4", "v5"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+regex = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+lighty-launcher = { version = "26.11.2", features = [
+    "vanilla",
+    "fabric",
+    "quilt",
+    "neoforge",
+    "forge",
+    "modrinth",
+    "events",
+    "tracing",
+] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+base64 = "0.23.1"
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
