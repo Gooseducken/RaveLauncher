@@ -251,8 +251,9 @@ fn extract_mrpack_background(mrpack_path: &std::path::Path, hash: &str) -> Optio
     // Look for background.png in root (or any path ending with background.png)
     let mut target_idx = None;
     for i in 0..archive.len() {
+        // zip 3.x: ZipFile::name() returns Result<Cow<'_, str>, ZipError>
         let name = match archive.by_index(i) {
-            Ok(f) => f.name().to_string(),
+            Ok(f) => f.name().map(|n| n.to_string()).unwrap_or_default(),
             Err(_) => continue,
         };
         let lower = name.to_lowercase();
