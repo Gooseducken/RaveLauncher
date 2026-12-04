@@ -610,6 +610,16 @@ async fn prepare_mrpack_url(url: &str) -> Result<(String, Option<tokio::sync::on
         download_file_to(&base_url, &file_path)
             .await
             .with_context(|| format!("failed to download mrpack: {base_url}"))?;
+    } else {
+        // Cached file may be garbage from a previous failed attempt (e.g. an
+        // HTML page saved instead of a zip) — in that case the install would
+        // fail with "Could not find EOCD" forever. Validate and re-download.
+        let cached = tokio::fs::read(&file_path).await.unwrap_or_default();
+        if !is_zip_bytes(&cached) {
+            download_file_to(&base_url, &file_path)
+                .await
+                .with_context(|| format!("failed to download mrpack (cached file was not a valid zip): {base_url}"))?;
+        }
     }
 
     ensure_background_extracted(&file_path, &hash);
@@ -662,67 +672,161 @@ fn simple_hash(s: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Похоже ли тело ответа на HTML-страницу (не на бинарный файл)?
+/// Смотрим на содержимое, а не только на Content-Type: некоторые хостинги
+/// отдают HTML-заглушку с неверным/отсутствующим Content-Type.
+fn is_html_body(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_lowercase();
+    let trimmed = head.trim_start();
+    trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html") || head.contains("<head>")
+}
+
+/// Валидный ли это zip-архив? Проверяем сигнатуру "PK" в начале и EOCD
+/// (PK\x05\x06) в хвосте — именно отсутствие EOCD даёт ошибку
+/// "invalid Zip archive: Could not find EOCD".
+fn is_zip_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 22 || &bytes[..2] != b"PK" {
+        return false;
+    }
+    let start = bytes.len().saturating_sub(65_557);
+    bytes[start..]
+        .windows(4)
+        .any(|w| w == [0x50, 0x4b, 0x05, 0x06])
+}
+
+/// Убедиться, что скачанные байты — это zip; иначе дать понятную ошибку
+/// с первыми байтами (чтобы было видно, что пришла HTML-страница и т.п.).
+fn ensure_zip_bytes(bytes: &[u8]) -> Result<()> {
+    if is_zip_bytes(bytes) {
+        return Ok(());
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(120)])
+        .replace('\n', " ")
+        .replace('\r', "");
+    Err(anyhow!(
+        "downloaded file is not a valid zip/mrpack ({} bytes, starts with: \"{head}\") — \
+         the URL probably leads to an HTML page (authorization/confirmation) instead of the file",
+        bytes.len()
+    ))
+}
+
+/// Достать fileId из ссылки Google Drive: /file/d/<id>/, ?id=<id>, open?id=.
+fn extract_drive_id_from_url(url: &str) -> Option<String> {
+    if let Some(c) = regex::Regex::new(r"/file/d/([a-zA-Z0-9_-]{10,})")
+        .ok()?
+        .captures(url)
+    {
+        return Some(c.get(1).unwrap().as_str().to_string());
+    }
+    regex::Regex::new(r"[?&]id=([a-zA-Z0-9_-]{10,})")
+        .ok()?
+        .captures(url)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+/// Из HTML-страницы подтверждения Google Drive достать URL формы
+/// (drive.usercontent.google.com/download?...) вместе со скрытыми полями.
+fn extract_drive_form_url(body: &str) -> Option<String> {
+    let re = regex::Regex::new(r#"action="(https://drive\.usercontent\.google\.com/download\?[^"]+)""#).ok()?;
+    let mut url = re.captures(body)?.get(1)?.as_str().replace("&amp;", "&");
+
+    let pair_re = regex::Regex::new(r#"<input type="hidden" name="([^"]+)" value="([^"]*)""#).ok()?;
+    let mut missing = String::new();
+    for cap in pair_re.captures_iter(body) {
+        let k = cap.get(1).unwrap().as_str();
+        let v = cap.get(2).unwrap().as_str();
+        if !url.contains(&format!("{k}=")) {
+            missing.push_str(&format!("&{k}={v}"));
+        }
+    }
+    if !missing.is_empty() {
+        url.push_str(&missing);
+    }
+    Some(url)
+}
+
+/// Скачать файл по URL. Умеет проходить страницы подтверждения Google Drive
+/// и не пишет в кэш мусор: перед записью проверяет, что это zip.
 async fn download_file_to(url: &str, dest: &std::path::Path) -> Result<()> {
     let client = reqwest::Client::builder()
         .user_agent("RaveLauncher/0.1")
         .redirect(reqwest::redirect::Policy::limited(15))
         .cookie_store(true)
+        .timeout(std::time::Duration::from_secs(1800))
         .build()
         .context("failed to build HTTP client")?;
 
-    let mut resp = client.get(url).send().await.with_context(|| format!("GET failed: {url}"))?;
-    resp = resp.error_for_status().with_context(|| format!("HTTP error for {url}"))?;
-
-    let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let bytes = resp.bytes().await.context("failed to read response body")?;
-
-    // Google Drive large-file confirmation: if we got HTML, try to extract confirm token
-    if content_type.contains("text/html") && bytes.len() < 200_000 {
-        let body = String::from_utf8_lossy(&bytes);
-        if body.contains("confirm=") || body.contains("download_warning") || body.contains("Google Drive") {
-            if let Some(id) = extract_drive_id_from_url(url) {
-                let confirm_url = format!("https://drive.google.com/uc?export=download&confirm=t&id={id}");
-                let resp2 = client.get(&confirm_url).send().await.context("Drive confirm GET failed")?
-                    .error_for_status().context("Drive confirm HTTP error")?;
-                let bytes2 = resp2.bytes().await.context("failed to read Drive confirm body")?;
-                let ct2 = String::from_utf8_lossy(&bytes2[..bytes2.len().min(200)]).to_lowercase();
-                if !ct2.contains("<!doctype") && !ct2.contains("<html") {
-                    tokio::fs::write(dest, &bytes2).await.context("failed to write mrpack")?;
-                    return Ok(());
-                }
-                // Still HTML - try cookie-based approach with confirm param from body
-                let body2 = String::from_utf8_lossy(&bytes2);
-                if let Some(token) = extract_confirm_token(&body2) {
-                    let confirm_url2 = format!("https://drive.google.com/uc?export=download&confirm={token}&id={id}");
-                    let resp3 = client.get(&confirm_url2).send().await.context("Drive confirm2 GET failed")?
-                        .error_for_status().context("Drive confirm2 HTTP error")?;
-                    let bytes3 = resp3.bytes().await.context("failed to read Drive confirm2 body")?;
-                    tokio::fs::write(dest, &bytes3).await.context("failed to write mrpack")?;
-                    return Ok(());
-                }
-                // Fall through - write what we got, extraction will fail with clear error
-                tokio::fs::write(dest, &bytes2).await.context("failed to write mrpack")?;
-                return Ok(());
-            }
-        }
+    // Очередь кандидатов: сам URL + прямые ссылки Google Drive (старый и
+    // новый эндпоинты) — они работают без HTML-подтверждения в большинстве
+    // случаев, включая большие файлы с virus-scan warning.
+    let mut queue: Vec<String> = vec![url.to_string()];
+    if let Some(id) = extract_drive_id_from_url(url) {
+        queue.push(format!(
+            "https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t"
+        ));
+        queue.push(format!(
+            "https://drive.google.com/uc?export=download&confirm=t&id={id}"
+        ));
     }
 
-    tokio::fs::write(dest, &bytes).await.context("failed to write mrpack file")?;
-    Ok(())
-}
+    let mut last_html: Option<(usize, String)> = None;
+    let mut idx = 0;
 
-fn extract_drive_id_from_url(url: &str) -> Option<String> {
-    let re = regex::Regex::new(r"[?&]id=([a-zA-Z0-9_-]+)").ok()?;
-    re.captures(url).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
-}
+    while idx < queue.len() && idx < 6 {
+        let candidate = queue[idx].clone();
+        idx += 1;
 
-fn extract_confirm_token(body: &str) -> Option<String> {
-    let re = regex::Regex::new(r"confirm=([0-9A-Za-z_-]+)").ok()?;
-    re.captures(body).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+        let mut resp = client
+            .get(&candidate)
+            .send()
+            .await
+            .with_context(|| format!("GET failed: {candidate}"))?;
+        resp = resp
+            .error_for_status()
+            .with_context(|| format!("HTTP error for {candidate}"))?;
+
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        let bytes = resp
+            .bytes()
+            .await
+            .with_context(|| format!("failed to read response body: {candidate}"))?;
+
+        let looks_html = content_type.contains("text/html") || is_html_body(&bytes);
+        if looks_html {
+            // Страница подтверждения Drive: достаём из неё прямую ссылку
+            // (форма drive.usercontent.google.com/download?...) и пробуем её.
+            let body = String::from_utf8_lossy(&bytes);
+            if let Some(next) = extract_drive_form_url(&body) {
+                if !queue.contains(&next) {
+                    queue.push(next);
+                }
+            }
+            last_html = Some((bytes.len(), candidate));
+            continue;
+        }
+
+        // Это не HTML: прежде чем писать в кэш, убеждаемся, что это zip.
+        // Иначе битый файл "отравит" кэш и ошибка EOCD будет повторяться.
+        ensure_zip_bytes(&bytes)?;
+        tokio::fs::write(dest, &bytes)
+            .await
+            .context("failed to write mrpack file")?;
+        return Ok(());
+    }
+
+    if let Some((len, from)) = last_html {
+        return Err(anyhow!(
+            "download returned an HTML page ({len} bytes from {from}) instead of the modpack file; \
+             the link may require manual confirmation/authorization or is not a direct download"
+        ));
+    }
+    Err(anyhow!("failed to download mrpack: {url}"))
 }
 
 async fn serve_local_file(path: &std::path::Path) -> Result<(String, Option<tokio::sync::oneshot::Sender<()>>)> {
