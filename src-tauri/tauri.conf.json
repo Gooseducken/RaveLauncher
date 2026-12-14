@@ -11,9 +11,9 @@
     "windows": [
       {
         "title": "RaveLauncher",
-        "width": 2200,
-        "height": 1400,
-        "minWidth": 800,
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
         "minHeight": 600,
         "maximized": true,
         "resizable": true,

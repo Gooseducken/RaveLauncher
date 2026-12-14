@@ -537,6 +537,243 @@ pub fn get_cached_background(download_url: &str) -> Option<String> {
     Some(format!("data:image/png;base64,{b64}"))
 }
 
+/* ---------- Описание сборки (description.txt в корне .mrpack) ---------- */
+
+/// Текст описания для карточки сборки.
+///
+/// Полная выгрузка архива не нужна: локальный или уже скачанный при
+/// установке файл открывается напрямую, удалённый читается по HTTP Range
+/// (хвост zip + центральный каталог + сам файл — единицы КБ). Результат
+/// кэшируется в temp рядом с фоном, поэтому архив опрашивается один раз.
+/// Пустой кэш-файл означает "описания нет".
+pub async fn get_description(download_url: &str) -> Option<String> {
+    let base_url = strip_cache_bust(download_url);
+    let hash = simple_hash(&base_url);
+    let cache_dir = std::env::temp_dir().join("ravelauncher-mrpacks");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let out_path = cache_dir.join(format!("{hash}.description.txt"));
+
+    if let Ok(text) = std::fs::read_to_string(&out_path) {
+        return Some(text);
+    }
+
+    // Локальный .mrpack (file:// либо абсолютный путь из локального источника).
+    if let Some(path) = local_mrpack_path(&base_url) {
+        return match read_description_file(&path) {
+            Ok(res) => store_description(&out_path, res),
+            Err(_) => None,
+        };
+    }
+
+    // Архив, уже скачанный при установке или запуске.
+    let cached = cache_dir.join(format!("{hash}.mrpack"));
+    if cached.exists() {
+        if let Ok(res) = read_description_file(&cached) {
+            return store_description(&out_path, res);
+        }
+        // Кэш не читается — пробуем удалённо.
+    }
+
+    if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
+        return None;
+    }
+
+    // reqwest::blocking блокирует поток — только в spawn_blocking.
+    let url = base_url.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || read_description_remote(&url))
+        .await
+        .ok()?;
+    match res {
+        Ok(res) => store_description(&out_path, res),
+        Err(_) => None,
+    }
+}
+
+fn local_mrpack_path(base_url: &str) -> Option<std::path::PathBuf> {
+    if let Ok(parsed) = url::Url::parse(base_url) {
+        if parsed.scheme() == "file" {
+            return parsed.to_file_path().ok();
+        }
+    }
+    if base_url.starts_with('/') {
+        let p = std::path::PathBuf::from(base_url);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Ok(None) — в архиве нет description.txt: пишем пустой маркер, чтобы не
+/// открывать его повторно. Непрочитанный архив не кэшируем — попробуем позже.
+fn store_description(path: &std::path::Path, res: Option<String>) -> Option<String> {
+    let text = res.unwrap_or_default();
+    let _ = std::fs::write(path, &text);
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// Ok(None) — в архиве нет description.txt; Err — архив не открылся.
+fn read_description_file(path: &std::path::Path) -> Result<Option<String>> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open mrpack: {}", path.display()))?;
+    let archive = zip::ZipArchive::new(file).context("failed to read mrpack as zip")?;
+    description_from_archive(archive)
+}
+
+fn read_description_remote(url: &str) -> Result<Option<String>> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("RaveLauncher/0.1")
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .context("failed to build HTTP client")?;
+
+    // Пробный Range-запрос даёт размер архива (206 + Content-Range).
+    let probe = client
+        .get(url)
+        .header("Range", "bytes=0-0")
+        .send()
+        .with_context(|| format!("failed to probe mrpack: {url}"))?;
+    let status = probe.status();
+    let total = if status.as_u16() == 206 {
+        let cr = probe
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        cr.rsplit('/')
+            .next()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .ok_or_else(|| anyhow!("bad Content-Range header: {cr}"))?
+    } else if status.is_success() {
+        // Сервер игнорирует Range: качать сотни МБ ради описания нельзя.
+        return Err(anyhow!("server does not support HTTP Range requests"));
+    } else {
+        return Err(anyhow!("mrpack probe returned {status}"));
+    };
+    drop(probe);
+
+    let reader = HttpRangeReader { client, url: url.to_string(), len: total, pos: 0 };
+    description_from_archive(zip::ZipArchive::new(reader)?)
+}
+
+fn description_from_archive<R: std::io::Read + std::io::Seek>(
+    mut archive: zip::ZipArchive<R>,
+) -> Result<Option<String>> {
+    // description.txt лежит в корне архива; регистр имени не важен.
+    let mut target = None;
+    for i in 0..archive.len() {
+        let name = match archive.by_index(i) {
+            Ok(f) => f.name().map(|n| n.to_string()).unwrap_or_default(),
+            Err(_) => continue,
+        };
+        if name.contains('/') {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("description.txt") {
+            target = Some(i);
+            break;
+        }
+    }
+    let Some(idx) = target else { return Ok(None) };
+
+    let mut entry = archive.by_index(idx)?;
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut buf)?;
+    Ok(Some(normalize_description(&buf)))
+}
+
+/// Текст для карточки: кодировка, переводы строк, ограничение длины.
+fn normalize_description(bytes: &[u8]) -> String {
+    let text = decode_description(bytes);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text.trim();
+    const MAX_CHARS: usize = 4000;
+    if text.chars().count() > MAX_CHARS {
+        let mut out: String = text.chars().take(MAX_CHARS).collect();
+        out.push('…');
+        out
+    } else {
+        text.to_string()
+    }
+}
+
+fn decode_description(bytes: &[u8]) -> String {
+    if let Some(body) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]) {
+        return String::from_utf8_lossy(body).into_owned();
+    }
+    // UTF-16 (старый Notepad): BOM + little/big endian.
+    if bytes.len() >= 2 && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])) {
+        let little = bytes[1] == 0xFE;
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| {
+                if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }
+            })
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        // cp1251 и прочее — показываем как есть, лучше чем ничего.
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// Читатель zip поверх HTTP Range: отдаёт только запрошенные куски,
+/// поэтому описание достаётся из архива любого размера без выгрузки.
+struct HttpRangeReader {
+    client: reqwest::blocking::Client,
+    url: String,
+    len: u64,
+    pos: u64,
+}
+
+impl std::io::Read for HttpRangeReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.len {
+            return Ok(0);
+        }
+        let want = (buf.len() as u64).min(self.len - self.pos) as usize;
+        let end = self.pos + want as u64 - 1;
+        let resp = self
+            .client
+            .get(&self.url)
+            .header("Range", format!("bytes={}-{}", self.pos, end))
+            .send()
+            .map_err(io_err)?;
+        if resp.status().as_u16() != 206 {
+            return Err(std::io::Error::other(format!(
+                "Range request failed: {}",
+                resp.status()
+            )));
+        }
+        let bytes = resp.bytes().map_err(io_err)?;
+        let n = bytes.len().min(want);
+        buf[..n].copy_from_slice(&bytes[..n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for HttpRangeReader {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        let target = match from {
+            std::io::SeekFrom::Start(n) => n as i64,
+            std::io::SeekFrom::End(n) => self.len as i64 + n,
+            std::io::SeekFrom::Current(n) => self.pos as i64 + n,
+        };
+        if target < 0 {
+            return Err(std::io::Error::other("seek before start of file"));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
+fn io_err(e: reqwest::Error) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
 #[derive(Debug, Clone)]
 struct MrpackInfo {
     minecraft: String,
@@ -866,4 +1103,154 @@ async fn serve_local_file(path: &std::path::Path) -> Result<(String, Option<toki
 pub fn init_lighty() -> Result<()> {
     AppState::init("RaveLauncher").context("Failed to initialize LightyLauncher state")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Собирает .mrpack (обычный zip) с заданными файлами во временную папку.
+    fn write_pack(tag: &str, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join("ravelauncher-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{tag}-{}.mrpack", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn reads_description_from_archive_root() {
+        let path = write_pack(
+            "root",
+            &[("modrinth.index.json", b"{}"), ("description.txt", "Привет, мир!".as_bytes())],
+        );
+        assert_eq!(read_description_file(&path).unwrap().as_deref(), Some("Привет, мир!"));
+    }
+
+    #[test]
+    fn description_is_root_only() {
+        // overrides/description.txt — это не корень сборки.
+        let path = write_pack("nested", &[("overrides/description.txt", "не то".as_bytes())]);
+        assert_eq!(read_description_file(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn missing_description_is_none() {
+        let path = write_pack("plain", &[("modrinth.index.json", b"{}")]);
+        assert_eq!(read_description_file(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn normalize_handles_bom_crlf_utf16_and_limit() {
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(b"a\r\nb\rc");
+        assert_eq!(normalize_description(&raw), "a\nb\nc");
+
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "описание".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(normalize_description(&utf16), "описание");
+
+        let long = "x".repeat(5000);
+        let out = normalize_description(long.as_bytes());
+        assert_eq!(out.chars().count(), 4001); // 4000 символов + многоточие
+        assert!(out.ends_with('…'));
+    }
+
+    /// Мини-HTTP-сервер с поддержкой Range — ровно то, что нужно HttpRangeReader.
+    fn serve_range(body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut req = Vec::new();
+                let mut chunk = [0u8; 2048];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            req.extend_from_slice(&chunk[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                let range = text.lines().find_map(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.strip_prefix("range:").map(|v| v.trim().to_string())
+                });
+                let (status, payload, extra) = match range.as_deref().and_then(parse_bytes_range) {
+                    Some((start, _)) if start < body.len() as u64 => {
+                        let end = range
+                            .as_deref()
+                            .and_then(parse_bytes_range)
+                            .map(|(_, e)| e)
+                            .unwrap_or(u64::MAX)
+                            .min(body.len() as u64 - 1);
+                        let slice = &body[start as usize..=end as usize];
+                        (
+                            "206 Partial Content",
+                            slice.to_vec(),
+                            format!("Content-Range: bytes {start}-{end}/{}\r\n", body.len()),
+                        )
+                    }
+                    Some(_) => ("416 Range Not Satisfiable", Vec::new(), String::new()),
+                    None => ("200 OK", body.clone(), String::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/zip\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&payload);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/pack.mrpack")
+    }
+
+    fn parse_bytes_range(v: &str) -> Option<(u64, u64)> {
+        let v = v.strip_prefix("bytes=")?;
+        let mut parts = v.splitn(2, '-');
+        let start: u64 = parts.next()?.trim().parse().ok()?;
+        let end = match parts.next()?.trim() {
+            "" => u64::MAX,
+            s => s.parse().ok()?,
+        };
+        Some((start, end))
+    }
+
+    #[test]
+    fn reads_description_over_http_range() {
+        let path = write_pack("remote", &[("description.txt", "Удалённое описание".as_bytes())]);
+        let url = serve_range(std::fs::read(&path).unwrap());
+        let got = read_description_remote(&url).unwrap();
+        assert_eq!(got.as_deref(), Some("Удалённое описание"));
+    }
+
+    #[tokio::test]
+    async fn get_description_reads_local_file_and_caches() {
+        let path = write_pack("local", &[("description.txt", "Локальное".as_bytes())]);
+        let url = url::Url::from_file_path(&path).unwrap().to_string();
+
+        assert_eq!(get_description(&url).await.as_deref(), Some("Локальное"));
+
+        // Повторный запрос идёт из кэша, а не из архива.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(get_description(&url).await.as_deref(), Some("Локальное"));
+    }
 }

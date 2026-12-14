@@ -10,6 +10,10 @@
    Новое: сборка скачивается/обновляется отдельной кнопкой
    "УСТАНОВИТЬ" на карточке (событие install-status; после
    установки ставится фон и проверяется целостность файлов).
+   Кнопка "УДАЛИТЬ" (рядом с установкой) удаляет папку сборки
+   с диска — через подтверждение в модалке (remove_modpack).
+   Описание карточки — description.txt из корня .mrpack
+   (get_modpack_description, лениво и с кэшем на диске).
    Большая кнопка превращается в "ЗАКРЫТЬ" во время игры и
    убивает процесс (kill_instance).
    ============================================================ */
@@ -64,9 +68,11 @@ let remoteModpacks = [];
 let busyInstance = null;   // id сборки, которая запускается (ЗАПУСК...)
 let runningPackId = null;  // id сборки, чья игра сейчас запущена (ЗАКРЫТЬ)
 let installingId = null;   // id сборки, которая устанавливается через карточку
+let deletingId = null;     // id сборки, которую удаляют с диска
 let pollTimer = null;
 let selectedModpack = null;
 const bgCache = new Map(); // id модпака -> data:image/png;base64,...
+const descCache = new Map(); // descKey(mp) -> описание ("" = описания нет)
 
 /* ---------- Утилиты ---------- */
 
@@ -126,6 +132,12 @@ function sanitizeInstanceName(name, id) {
 
 function installedRecordFor(id) {
   return (config?.installed || []).find((r) => r && r.id === id) || null;
+}
+
+/* Ключ для кэша описаний: download_url есть не всегда (демо, битый манифест),
+   поэтому запасной вариант — id сборки. */
+function descKey(mp) {
+  return mp.download_url || mp.id;
 }
 
 function idForInstanceName(name) {
@@ -469,6 +481,10 @@ function renderModpacks() {
     meta.className = "modpack-meta";
     meta.innerHTML = metaParts.join("");
 
+    // Описание (description.txt из корня .mrpack): в карточке — 4 строки,
+    // полный текст по наведению. Пока не получено — блок не показываем.
+    const descText = (descCache.get(descKey(mp)) || "").trim();
+
     const actions = document.createElement("div");
     actions.className = "modpack-card-actions";
     const installBtn = document.createElement("button");
@@ -486,8 +502,33 @@ function renderModpacks() {
     }
     actions.appendChild(installBtn);
 
+    // Удаление папки сборки — только когда она реально установлена.
+    if (rec) {
+      const deleteBtn = document.createElement("button");
+      deleteBtn.className = "btn btn-small btn-danger";
+      if (deletingId === mp.id) {
+        deleteBtn.textContent = "УДАЛЕНИЕ...";
+        deleteBtn.disabled = true;
+      } else {
+        deleteBtn.textContent = "УДАЛИТЬ";
+        deleteBtn.disabled = !!installingId || !!busyInstance || !!deletingId;
+        deleteBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          confirmDeleteModpack(mp, rec);
+        });
+      }
+      actions.appendChild(deleteBtn);
+    }
+
     card.appendChild(name);
     card.appendChild(meta);
+    if (descText) {
+      const desc = document.createElement("div");
+      desc.className = "modpack-desc";
+      desc.textContent = descText;
+      desc.title = descText; // полный текст по наведению
+      card.appendChild(desc);
+    }
     card.appendChild(actions);
     card.addEventListener("click", () => {
       if (busyInstance) return;
@@ -524,6 +565,9 @@ async function refreshModpacks(silent = false) {
   els.refreshBtn.disabled = true;
   try {
     remoteModpacks = await invoke("list_remote_modpacks");
+    // Описания подгружаем отдельно и без ожидания: чтение архива —
+    // по HTTP Range с кэшем, список показывать не надо дольше.
+    loadDescriptions();
     // Сбросить выбор, если выбранная сборка пропала из списка
     if (selectedModpack && !remoteModpacks.some((m) => m.id === selectedModpack.id)) {
       selectedModpack = null;
@@ -552,6 +596,29 @@ async function refreshModpacks(silent = false) {
   }
 }
 
+/* Описания сборок: description.txt из корня архива .mrpack.
+   Ленивая подгрузка после обновления списка — бэкенд сам кэширует
+   результат (в temp рядом с фоном), поэтому архив читается один раз.
+   Ошибка не кэшируется: повторим при следующем обновлении списка. */
+async function loadDescriptions() {
+  if (DEMO) return;
+  for (const mp of remoteModpacks) {
+    const url = mp.download_url;
+    if (!url || descCache.has(descKey(mp))) continue;
+    descCache.set(descKey(mp), ""); // запрос в полёте — не дёргаем повторно
+    let text = "";
+    try {
+      text = ((await invoke("get_modpack_description", { downloadUrl: url })) || "").trim();
+    } catch (e) {
+      descCache.delete(descKey(mp));
+      logLine(`Описание «${mp.name}» не получено: ${String(e)}`);
+      continue;
+    }
+    descCache.set(descKey(mp), text);
+    if (text) renderModpacks();
+  }
+}
+
 /* Установка выбранной сборки через кнопку на карточке:
    скачивание, установка Minecraft+модов, фон и проверка
    целостности. Прогресс приходит событием install-status. */
@@ -573,6 +640,46 @@ async function installModpack(mp) {
     setStatus(`Ошибка установки: ${String(e)}`, "error");
     logLine(`Ошибка установки: ${String(e)}`);
   }
+}
+
+/* Удаление сборки: подтверждение в модалке, затем remove_modpack —
+   бэкенд сносит папку инстанса и запись из конфига. */
+function confirmDeleteModpack(mp, rec) {
+  if (installingId || busyInstance || deletingId) return;
+  showModal(
+    "Удалить сборку",
+    `
+      <p>Папка сборки <b>«${escapeHtml(mp.name)}»</b> (<code>${escapeHtml(rec.instance_name)}</code>) будет удалена с диска вместе с Minecraft, модами и сохранениями.</p>
+      <p>Действие необратимо. Вернуть сборку можно кнопкой «ПЕРЕУСТАНОВИТЬ».</p>
+    `,
+    `
+      <button class="btn" id="modal-cancel">Отмена</button>
+      <button class="btn btn-danger" id="modal-confirm-delete">УДАЛИТЬ</button>
+    `
+  );
+
+  document.getElementById("modal-cancel")?.addEventListener("click", hideModal);
+  document.getElementById("modal-confirm-delete")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "УДАЛЕНИЕ...";
+    deletingId = mp.id;
+    renderModpacks();
+    try {
+      await invoke("remove_modpack", { modpackId: mp.id });
+      config.installed = (config.installed || []).filter((r) => r.id !== mp.id);
+      setStatus(`Сборка «${mp.name}» удалена с диска`, "ok");
+      logLine(`Удалена сборка: ${mp.name} (папка ${rec.instance_name})`);
+    } catch (err) {
+      setStatus(`Ошибка удаления: ${String(err)}`, "error");
+      logLine(`Ошибка удаления: ${String(err)}`);
+    } finally {
+      deletingId = null;
+      hideModal(true);
+      renderModpacks();
+      updatePlayButton();
+    }
+  });
 }
 
 async function launchModpack(mp) {
@@ -737,13 +844,31 @@ function applyDemoData() {
     poll_interval_secs: 60,
     min_memory_mb: 512,
     max_memory_mb: 12288,
-    installed: [],
+    // Одна сборка "установлена" — чтобы в демо были видны тег,
+    // кнопка ПЕРЕУСТАНОВИТЬ и кнопка УДАЛИТЬ.
+    installed: [
+      {
+        id: "demo-1",
+        name: "WM: Refuge of the Machine",
+        instance_name: "WM_Refuge_of_the_Machine-demo-1",
+        download_url: "",
+        file_name: "wm_refuge_v1.2.mrpack",
+        installed_at: new Date().toISOString(),
+        remote_marker: null,
+      },
+    ],
   };
   remoteModpacks = [
     { id: "demo-1", name: "WM: Refuge of the Machine", file_name: "wm_refuge_v1.2.mrpack", size: 214 * 1024 * 1024, download_url: "" },
     { id: "demo-2", name: "Solstice: Barrens Edition", file_name: "solstice_barrens_v0.9.mrpack", size: 156 * 1024 * 1024, download_url: "" },
     { id: "demo-3", name: "The Tower — Ascent", file_name: "tower_ascent_v2.0.mrpack", size: 342 * 1024 * 1024, download_url: "" },
   ];
+
+  // Демо-описания: в браузере (index.html?demo) так видно, как карточка
+  // выглядит с description.txt из корня архива.
+  descCache.set("demo-1", "Пустошь вокруг Машины затихла, но сама Мachine не спит.\nСоберите ядро, верните свет в шестерёнки и узнайте, почему Ветер сменил маршрут.\nПрохождение: ~15 часов, средняя сложность.");
+  descCache.set("demo-2", "Летнее издание: пустынные каньоны, новые боссы и переработанная магия солнца.\nТребует свежего сохранения — старые миры не совместимы.");
+  descCache.set("demo-3", "Вертикальный набег на башню: 40 этажей, каждый — отдельный биом.\nКооператив до 4 игроков, генерация уровня при каждом подъёме.");
 }
 
 /* ---------- Старт ---------- */

@@ -87,6 +87,13 @@ fn get_modpack_background(download_url: String) -> Option<String> {
     launcher::get_cached_background(&download_url)
 }
 
+/// Описание сборки для карточки: `description.txt` из корня архива `.mrpack`.
+/// Лениво и с кэшем на диске; если прочитать не вышло — `None` (без ошибки).
+#[tauri::command]
+async fn get_modpack_description(download_url: String) -> Option<String> {
+    launcher::get_description(&download_url).await
+}
+
 /// Запущенные и устанавливаемые в данный момент инстансы (для восстановления
 /// состояния UI после перезапуска лаунчера).
 #[tauri::command]
@@ -174,6 +181,37 @@ async fn install_modpack(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Удалить установленную сборку с диска: папка инстанса lighty
+/// (`AppState::data_dir/<instance_name>` — Minecraft, моды, сохранения)
+/// плюс её запись в конфиге. Запущенную или устанавливаемую сборку
+/// удалить нельзя.
+#[tauri::command]
+async fn remove_modpack(modpack_id: String, state: tauri::State<'_, AppData>) -> Result<(), String> {
+    let instance_name = {
+        let cfg = state.config.lock().map_err(|e| e.to_string())?;
+        cfg.installed
+            .iter()
+            .find(|r| r.id == modpack_id)
+            .map(|r| r.instance_name.clone())
+            .ok_or_else(|| "Сборка не установлена".to_string())?
+    };
+
+    if state.launcher.is_busy(&instance_name).await {
+        return Err("Инстанс запущен или устанавливается — сначала закройте игру".into());
+    }
+
+    // Папка инстанса живёт в data_dir lighty (не путать с app_data_dir Tauri).
+    let dir = lighty_launcher::prelude::AppState::data_dir().join(&instance_name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| format!("Не удалось удалить папку {}: {e}", dir.display()))?;
+    }
+
+    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+    cfg.installed.retain(|r| r.id != modpack_id);
+    config::save(&state.data_dir, &cfg).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn launch_modpack(
     app: tauri::AppHandle,
@@ -257,9 +295,11 @@ pub fn run() {
             list_installed,
             launch_modpack,
             install_modpack,
+            remove_modpack,
             kill_instance,
             launcher_state,
             get_modpack_background,
+            get_modpack_description,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

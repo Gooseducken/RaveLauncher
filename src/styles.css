@@ -2,16 +2,30 @@
    RaveLauncher — тема "The World Machine" (OneShot)
    Фиолетовая палитра, пиксельный шрифт Bit Cell, стеклянные панели
 
-   Все размеры заданы в rem от дизайн-базы 2200×1400 (1rem = 35px).
-   Корневой font-size вычисляется из размера окна, поэтому весь UI
-   пропорционально масштабируется и всегда вписывается в экран —
-   на любом мониторе и при любом DPI Windows/Linux.
+   МАСШТАБ ИНТЕРФЕЙСА
+   ------------------
+   Все размеры заданы в rem и масштабируются от одного значения —
+   базового font-size в :root, который считается от размера окна
+   (vmin = меньшая сторона вьюпорта). Поэтому интерфейс одинаково
+   выглядит на 1080p / 1440p / 4K и пересчитывается при ресайзе.
+
+     1080p -> ~24px   1440p -> ~32px   4K -> ~48px
+
+   НЕ умножайте значения вручную (старый приём "x2.5" из
+   коммита 165a6d2 больше не нужен): чтобы изменить общий
+   размер интерфейса, правьте только font-size в :root.
+
+   Исключение: границы (1px) и кольца-обводки 0 0 0 1px
+   намеренно остаются в px — так они остаются чёткими
+   на любом масштабе.
    ============================================================ */
 
 /* Пиксельный шрифт Bit Cell (memesbruh03) — лежит в ./fonts/.
-   Если в шрифте нет нужных глифов (например, кириллицы),
-   такой текст автоматически уйдёт в резервный моноширинный
-   шрифт — ничего не сломается. */
+   Сетка шрифта = 1/16 em (unitsPerEm 1024, capHeight 448),
+   высота прописных 0.4375 em — примерно вдвое ниже, чем у
+   обычного шрифта, поэтому базовый размер и подобран крупнее.
+   Если в шрифте нет нужных глифов, текст уйдёт в резервный
+   моноширинный шрифт — ничего не сломается. */
 @font-face {
   font-family: "Bit Cell";
   src: url("./fonts/bitcell_memesbruh03.ttf") format("truetype");
@@ -19,6 +33,9 @@
 }
 
 :root {
+  /* ЕДИНСТВЕННАЯ «КРУТИЛКА» МАСШТАБА. Меняйте только её. */
+  font-size: clamp(18px, 2.3vmin, 64px);
+
   --bg: #070310;
   --panel: rgba(14, 8, 26, 0.72);
   --panel-2: rgba(22, 13, 40, 0.72);
@@ -35,16 +52,11 @@
   --danger: #ff5c8a;
   --ok: #7dffb2;
   --radius: 2px;
-  --shadow: 0 0 0 1px rgba(178, 107, 255, 0.12), 0 0 24px rgba(178, 107, 255, 0.1);
+  --shadow: 0 0 0 1px rgba(178, 107, 255, 0.12), 0 0 1.714rem rgba(178, 107, 255, 0.1);
   --font: "Bit Cell", "Cascadia Mono", "Consolas", "JetBrains Mono", "Segoe UI", system-ui, monospace;
   font-family: var(--font);
   color: var(--text);
   background: var(--bg);
-  /* Динамический масштаб: 1rem = 35px при окне ровно 2200×1400.
-     Ограничения: минимум 10px (не расползается в крошечных окнах),
-     максимум 60px (не гигантское на 4K+).
-     Хотите крупнее/мельче — поменяйте делители: ширина_окна/62.857, высота/40. */
-  font-size: clamp(10px, min(100vw / 62.857, 100vh / 40), 60px);
   line-height: 1.4;
   image-rendering: pixelated;
 }
@@ -113,7 +125,7 @@ body { background: var(--bg); color: var(--text); }
   padding: 0.714rem 1rem;
   border: 1px solid var(--border);
   background: linear-gradient(180deg, rgba(178, 107, 255, 0.08), rgba(0, 0, 0, 0.2)), var(--panel);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(0.714rem);
   box-shadow: var(--shadow);
   min-height: 3.714rem;
 }
@@ -133,26 +145,27 @@ body { background: var(--bg); color: var(--text); }
   height: 1.143rem;
   background: var(--sun);
   box-shadow:
-    0 0 10px rgba(255, 210, 74, 0.8),
-    0 0 26px rgba(255, 210, 74, 0.35),
+    0 0 0.714rem rgba(255, 210, 74, 0.8),
+    0 0 1.857rem rgba(255, 210, 74, 0.35),
     inset 0 0 0 0.143rem rgba(120, 80, 0, 0.35);
   animation: sun-pulse 3.2s ease-in-out infinite;
 }
 .sun-dim { width: 2rem; height: 2rem; opacity: 0.85; }
 @keyframes sun-pulse {
-  0%, 100% { box-shadow: 0 0 10px rgba(255, 210, 74, 0.8), 0 0 26px rgba(255, 210, 74, 0.35), inset 0 0 0 0.143rem rgba(120, 80, 0, 0.35); }
-  50% { box-shadow: 0 0 14px rgba(255, 210, 74, 0.95), 0 0 38px rgba(255, 210, 74, 0.5), inset 0 0 0 0.143rem rgba(120, 80, 0, 0.35); }
+  0%, 100% { box-shadow: 0 0 0.714rem rgba(255, 210, 74, 0.8), 0 0 1.857rem rgba(255, 210, 74, 0.35), inset 0 0 0 0.143rem rgba(120, 80, 0, 0.35); }
+  50% { box-shadow: 0 0 1rem rgba(255, 210, 74, 0.95), 0 0 2.714rem rgba(255, 210, 74, 0.5), inset 0 0 0 0.143rem rgba(120, 80, 0, 0.35); }
 }
 
 .brand-mark { display: inline-flex; align-items: center; }
-.brand-name { font-size: 1.071rem; color: #f4ebff; text-shadow: 0 0 12px var(--wm-glow); }
+.brand-name { font-size: 1.071rem; color: #f4ebff; text-shadow: 0 0 0.857rem var(--wm-glow); }
 
 .titlebar-right { display: flex; align-items: center; gap: 0.857rem; }
 
 .nick-display { color: var(--muted); font-size: 0.929rem; letter-spacing: 0.03em; }
 
 /* Сборки слева, центр свободен (виден фон), справа — статус (только dev).
-   Класс no-side вешается на #layout-main в release: колонка статуса убирается. */
+   Класс no-side вешается на #layout-main в release: колонка статуса убирается.
+   Колонки в rem — ширина панелей масштабируется вместе с интерфейсом. */
 .layout {
   flex: 1;
   display: grid;
@@ -175,7 +188,7 @@ body { background: var(--bg); color: var(--text); }
 .panel {
   border: 1px solid var(--border);
   background: linear-gradient(180deg, rgba(178, 107, 255, 0.05), transparent 30%), var(--panel);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(0.714rem);
   box-shadow: var(--shadow);
   min-height: 0;
   display: flex;
@@ -196,7 +209,7 @@ body { background: var(--bg); color: var(--text); }
   font-weight: 700;
   letter-spacing: 0.24em;
   color: #e3ccff;
-  text-shadow: 0 0 10px var(--wm-glow);
+  text-shadow: 0 0 0.714rem var(--wm-glow);
 }
 
 .panel-subtitle {
@@ -225,7 +238,7 @@ body { background: var(--bg); color: var(--text); }
 
 .btn:hover, .ghost-btn:hover, .play-btn:hover, .small-btn:hover {
   background: rgba(178, 107, 255, 0.24);
-  box-shadow: 0 0 0 1px rgba(232, 121, 255, 0.3), 0 0 18px rgba(178, 107, 255, 0.25);
+  box-shadow: 0 0 0 1px rgba(232, 121, 255, 0.3), 0 0 1.286rem rgba(178, 107, 255, 0.25);
 }
 
 .btn:active, .ghost-btn:active, .play-btn:active, .small-btn:active { transform: translateY(1px); }
@@ -237,7 +250,7 @@ body { background: var(--bg); color: var(--text); }
 }
 
 .ghost-btn {
-  padding: 0.514rem 0.714rem;
+  padding: 0.5rem 0.714rem;
   font-size: 1.143rem;
   line-height: 1;
   letter-spacing: 0;
@@ -312,14 +325,14 @@ body { background: var(--bg); color: var(--text); }
 .modpack-card.selected {
   border-color: var(--wm);
   background: rgba(178, 107, 255, 0.14);
-  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.35), 0 0 18px rgba(232, 121, 255, 0.18);
+  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.35), 0 0 1.286rem rgba(232, 121, 255, 0.18);
 }
 .modpack-card.selected::before {
   content: "▶ ВЫБРАНО";
   font-size: 0.643rem;
   letter-spacing: 0.25em;
   color: var(--wm-2);
-  text-shadow: 0 0 8px var(--wm-glow);
+  text-shadow: 0 0 0.571rem var(--wm-glow);
   margin-bottom: 0.143rem;
 }
 .modpack-card.busy {
@@ -346,9 +359,25 @@ body { background: var(--bg); color: var(--text); }
 /* ---------- Кнопка установки на карточке ---------- */
 .modpack-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.571rem;
   margin-top: 0.343rem;
 }
+
+/* Описание сборки (description.txt из корня .mrpack): 4 строки,
+   остальное — по наведению (title). */
+.modpack-desc {
+  font-size: 0.786rem;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .btn-small {
   padding: 0.343rem 0.714rem;
   font-size: 0.643rem;
@@ -360,6 +389,19 @@ body { background: var(--bg); color: var(--text); }
   box-shadow: none;
 }
 .installed-tag { color: var(--ok); }
+
+/* Удаление сборки: красный акцент (кнопка на карточке и в модалке). */
+.btn.btn-danger {
+  border-color: rgba(255, 92, 138, 0.6);
+  background: linear-gradient(180deg, rgba(255, 92, 138, 0.18), rgba(140, 30, 60, 0.28)), rgba(26, 8, 16, 0.75);
+  color: #ffb9cb;
+}
+.btn.btn-danger:hover:not(:disabled) {
+  border-color: rgba(255, 92, 138, 0.9);
+  background: linear-gradient(180deg, rgba(255, 92, 138, 0.34), rgba(160, 35, 70, 0.44)), rgba(32, 10, 20, 0.9);
+  box-shadow: 0 0 0 1px rgba(255, 92, 138, 0.5), 0 0 1.286rem rgba(255, 92, 138, 0.3);
+  color: #ffffff;
+}
 
 /* ---------- Правая панель (только dev) ---------- */
 .side-content {
@@ -412,7 +454,7 @@ body { background: var(--bg); color: var(--text); }
   padding: 0.857rem 1.286rem;
   border: 1px solid var(--border);
   background: linear-gradient(180deg, rgba(178, 107, 255, 0.08), rgba(0, 0, 0, 0.25)), var(--panel);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(0.714rem);
   box-shadow: var(--shadow);
   min-height: 6rem;
 }
@@ -430,7 +472,7 @@ body { background: var(--bg); color: var(--text); }
   font-size: 1rem;
   color: #f4ecff;
   word-break: break-word;
-  text-shadow: 0 0 10px rgba(232, 121, 255, 0.25);
+  text-shadow: 0 0 0.714rem rgba(232, 121, 255, 0.25);
 }
 
 .play-big {
@@ -451,8 +493,8 @@ body { background: var(--bg); color: var(--text); }
     rgba(20, 10, 36, 0.8);
   box-shadow:
     0 0 0 1px rgba(178, 107, 255, 0.4),
-    0 0 24px rgba(232, 121, 255, 0.3),
-    inset 0 0 18px rgba(232, 121, 255, 0.12);
+    0 0 1.714rem rgba(232, 121, 255, 0.3),
+    inset 0 0 1.286rem rgba(232, 121, 255, 0.12);
   transition: all 0.15s ease;
   animation: play-breathe 2.6s ease-in-out infinite;
 }
@@ -460,8 +502,8 @@ body { background: var(--bg); color: var(--text); }
   background: linear-gradient(180deg, rgba(232, 121, 255, 0.35), rgba(124, 58, 237, 0.4)), rgba(28, 14, 48, 0.85);
   box-shadow:
     0 0 0 1px rgba(232, 121, 255, 0.7),
-    0 0 36px rgba(232, 121, 255, 0.45),
-    inset 0 0 24px rgba(232, 121, 255, 0.2);
+    0 0 2.571rem rgba(232, 121, 255, 0.45),
+    inset 0 0 1.714rem rgba(232, 121, 255, 0.2);
   color: #ffffff;
 }
 .play-big:active:not(:disabled) { transform: translateY(1px); }
@@ -480,21 +522,21 @@ body { background: var(--bg); color: var(--text); }
     rgba(26, 8, 16, 0.85);
   box-shadow:
     0 0 0 1px rgba(255, 92, 138, 0.4),
-    0 0 24px rgba(255, 92, 138, 0.35),
-    inset 0 0 18px rgba(255, 92, 138, 0.14);
+    0 0 1.714rem rgba(255, 92, 138, 0.35),
+    inset 0 0 1.286rem rgba(255, 92, 138, 0.14);
   animation: none;
 }
 .play-big.danger:hover:not(:disabled) {
   background: linear-gradient(180deg, rgba(255, 92, 138, 0.4), rgba(160, 35, 70, 0.45)), rgba(32, 10, 20, 0.9);
   box-shadow:
     0 0 0 1px rgba(255, 92, 138, 0.7),
-    0 0 36px rgba(255, 92, 138, 0.5),
-    inset 0 0 24px rgba(255, 92, 138, 0.22);
+    0 0 2.571rem rgba(255, 92, 138, 0.5),
+    inset 0 0 1.714rem rgba(255, 92, 138, 0.22);
   color: #ffffff;
 }
 @keyframes play-breathe {
-  0%, 100% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.4), 0 0 20px rgba(232, 121, 255, 0.25), inset 0 0 18px rgba(232, 121, 255, 0.1); }
-  50% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.5), 0 0 32px rgba(232, 121, 255, 0.4), inset 0 0 22px rgba(232, 121, 255, 0.16); }
+  0%, 100% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.4), 0 0 1.429rem rgba(178, 107, 255, 0.25), inset 0 0 1.286rem rgba(178, 107, 255, 0.1); }
+  50% { box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.5), 0 0 2.286rem rgba(178, 107, 255, 0.4), inset 0 0 1.571rem rgba(178, 107, 255, 0.16); }
 }
 .play-big-text { position: relative; }
 
@@ -515,7 +557,7 @@ body { background: var(--bg); color: var(--text); }
   width: min(40rem, 100%);
   border: 1px solid var(--border);
   background: linear-gradient(180deg, rgba(178, 107, 255, 0.1), transparent 40%), #0d0718;
-  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.15), 0 0 44px rgba(232, 121, 255, 0.18);
+  box-shadow: 0 0 0 1px rgba(178, 107, 255, 0.15), 0 0 3.143rem rgba(232, 121, 255, 0.18);
   padding: 1.429rem;
 }
 .modal-title {
@@ -585,7 +627,7 @@ body { background: var(--bg); color: var(--text); }
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 0.229rem;
+  gap: 0.214rem;
 }
 .step-btn {
   appearance: none;
@@ -604,7 +646,7 @@ body { background: var(--bg); color: var(--text); }
 .step-btn:hover {
   background: rgba(178, 107, 255, 0.24);
   border-color: var(--border);
-  box-shadow: 0 0 10px rgba(178, 107, 255, 0.25);
+  box-shadow: 0 0 0.714rem rgba(178, 107, 255, 0.25);
 }
 .step-btn:active { transform: translateY(1px); }
 
@@ -617,9 +659,14 @@ body { background: var(--bg); color: var(--text); }
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(232, 121, 255, 0.45); }
 
-/* Центральную зону с картинкой прячем только в очень узких окнах:
-   при динамическом масштабе всё и так пропорционально вписывается. */
-@media (max-width: 1100px) {
+/* ---------- Узкое окно / нестандартная пропорция ----------
+   Три колонки (сборки + фон + статус) перестают быть удобными,
+   когда окно узкое (меньше 1300px) или почти квадратное
+   (ширина < 1.4 высоты). Тогда центральная витрина и правая
+   панель скрываются, док с кнопкой ИГРАТЬ складывается в
+   одну колонку. Само масштабирование это не отключает —
+   оно живёт в :root и от брейкпоинта не зависит. */
+@media (max-width: 1300px), (max-aspect-ratio: 7/5) {
   .layout,
   .layout.no-side { grid-template-columns: minmax(17.143rem, 22.857rem) minmax(0, 1fr); }
   .layout-center { display: none; }
