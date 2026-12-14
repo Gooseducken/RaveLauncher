@@ -1102,7 +1102,22 @@ async fn serve_local_file(path: &std::path::Path) -> Result<(String, Option<toki
 
 pub fn init_lighty() -> Result<()> {
     AppState::init("RaveLauncher").context("Failed to initialize LightyLauncher state")?;
+    LIGHTY_READY.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
+}
+
+/// Инициализировано ли хранилище инстансов (см. [`init_lighty`]).
+static LIGHTY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Папка инстанса на диске: `<data_dir>/<instance_name>`.
+///
+/// `None`, если lighty не инициализирован — вместо паники из `AppState::paths()`
+/// вызывающий код получает обычную ошибку.
+pub fn instance_dir(instance_name: &str) -> Option<std::path::PathBuf> {
+    if !LIGHTY_READY.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    Some(AppState::data_dir().join(instance_name))
 }
 
 #[cfg(test)]

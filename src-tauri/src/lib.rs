@@ -71,9 +71,17 @@ async fn list_remote_modpacks(state: tauri::State<'_, AppData>) -> Result<Vec<Re
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
         cfg.source_url.clone()
     };
-    source::fetch_modpacks(&source_url)
+    let mut list = source::fetch_modpacks(&source_url)
         .await
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| format!("{e:#}"))?;
+    // Папка инстанса могла остаться без записи в конфиге (старая версия,
+    // потерянный конфиг) — такую сборку карточка должна показывать
+    // установленной, иначе кнопка вечно «УСТАНОВИТЬ».
+    for mp in &mut list {
+        let name = sanitize_instance_name(&mp.name, &mp.id);
+        mp.instance_exists = launcher::instance_dir(&name).map(|d| d.exists()).unwrap_or(false);
+    }
+    Ok(list)
 }
 
 #[tauri::command]
@@ -186,29 +194,43 @@ async fn install_modpack(
 /// плюс её запись в конфиге. Запущенную или устанавливаемую сборку
 /// удалить нельзя.
 #[tauri::command]
-async fn remove_modpack(modpack_id: String, state: tauri::State<'_, AppData>) -> Result<(), String> {
-    let instance_name = {
+async fn remove_modpack(modpack: RemoteModpack, state: tauri::State<'_, AppData>) -> Result<(), String> {
+    // Имя инстанса берём из записи в конфиге, а если её нет (папка осталась
+    // от старой версии), считаем ровно так же, как при установке.
+    let recorded = {
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
         cfg.installed
             .iter()
-            .find(|r| r.id == modpack_id)
+            .find(|r| r.id == modpack.id)
             .map(|r| r.instance_name.clone())
-            .ok_or_else(|| "Сборка не установлена".to_string())?
     };
+    let instance_name =
+        recorded.unwrap_or_else(|| sanitize_instance_name(&modpack.name, &modpack.id));
 
     if state.launcher.is_busy(&instance_name).await {
         return Err("Инстанс запущен или устанавливается — сначала закройте игру".into());
     }
 
     // Папка инстанса живёт в data_dir lighty (не путать с app_data_dir Tauri).
-    let dir = lighty_launcher::prelude::AppState::data_dir().join(&instance_name);
-    if dir.exists() {
+    let dir = launcher::instance_dir(&instance_name)
+        .ok_or_else(|| "Хранилище инстансов недоступно".to_string())?;
+
+    let had_record = {
+        let cfg = state.config.lock().map_err(|e| e.to_string())?;
+        cfg.installed.iter().any(|r| r.id == modpack.id)
+    };
+    let had_dir = dir.exists();
+    if !had_record && !had_dir {
+        return Err("Сборка не установлена".into());
+    }
+
+    if had_dir {
         std::fs::remove_dir_all(&dir)
             .map_err(|e| format!("Не удалось удалить папку {}: {e}", dir.display()))?;
     }
 
     let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
-    cfg.installed.retain(|r| r.id != modpack_id);
+    cfg.installed.retain(|r| r.id != modpack.id);
     config::save(&state.data_dir, &cfg).map_err(|e| format!("{e:#}"))
 }
 

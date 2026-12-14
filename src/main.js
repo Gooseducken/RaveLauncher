@@ -466,12 +466,17 @@ function renderModpacks() {
     if (busyInstance) card.classList.add("busy");
 
     const rec = installedRecordFor(mp.id);
+    // Установленной считаем сборку с записью в конфиге ИЛИ с папкой инстанса
+    // на диске: запись могла не сохраниться (старая версия, потерянный конфиг),
+    // и тогда кнопка вечно оставалась «УСТАНОВИТЬ» у поставленной сборки.
+    const installed = !!rec || !!mp.instance_exists;
+    const instanceName = rec?.instance_name || sanitizeInstanceName(mp.name, mp.id);
     const metaParts = [
       `<span>${String(i + 1).padStart(2, "0")}</span>`,
       `<span>${escapeHtml(mp.file_name || "")}</span>`,
     ];
     if (mp.size) metaParts.push(`<span>${formatBytes(mp.size)}</span>`);
-    if (rec) metaParts.push(`<span class="installed-tag">установлена</span>`);
+    if (installed) metaParts.push(`<span class="installed-tag">установлена</span>`);
 
     const name = document.createElement("div");
     name.className = "modpack-name";
@@ -493,7 +498,7 @@ function renderModpacks() {
       installBtn.textContent = "УСТАНОВКА...";
       installBtn.disabled = true;
     } else {
-      installBtn.textContent = rec ? "ПЕРЕУСТАНОВИТЬ" : "УСТАНОВИТЬ";
+      installBtn.textContent = installed ? "ПЕРЕУСТАНОВИТЬ" : "УСТАНОВИТЬ";
       installBtn.disabled = !!installingId || !!busyInstance;
       installBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -503,7 +508,7 @@ function renderModpacks() {
     actions.appendChild(installBtn);
 
     // Удаление папки сборки — только когда она реально установлена.
-    if (rec) {
+    if (installed) {
       const deleteBtn = document.createElement("button");
       deleteBtn.className = "btn btn-small btn-danger";
       if (deletingId === mp.id) {
@@ -514,7 +519,9 @@ function renderModpacks() {
         deleteBtn.disabled = !!installingId || !!busyInstance || !!deletingId;
         deleteBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          confirmDeleteModpack(mp, rec);
+          // Записи в конфиге может не быть (папка осталась от старой версии) —
+          // тогда отдаём синтетическую, бэкенд удалит папку по имени инстанса.
+          confirmDeleteModpack(mp, rec || { id: mp.id, name: mp.name, instance_name: instanceName });
         });
       }
       actions.appendChild(deleteBtn);
@@ -548,6 +555,22 @@ function formatBytes(bytes) {
   return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+/* Подтянуть конфиг с бэкенда.
+   Запись об установке пишет бэкенд (install_modpack — сразу, launch_modpack
+   при запуске), а фронтенд читает конфиг только один раз при старте. Без
+   этой синхронизации карточка после установки оставалась с кнопкой
+   «УСТАНОВИТЬ» и без тега «установлена» до перезапуска лаунчера. */
+async function syncConfig() {
+  try {
+    config = await invoke("get_config");
+    updateUI();
+    return true;
+  } catch (e) {
+    logLine(`Не удалось обновить конфиг: ${String(e)}`);
+    return false;
+  }
+}
+
 async function refreshModpacks(silent = false) {
   if (!config?.source_url) {
     remoteModpacks = [];
@@ -565,6 +588,9 @@ async function refreshModpacks(silent = false) {
   els.refreshBtn.disabled = true;
   try {
     remoteModpacks = await invoke("list_remote_modpacks");
+    // Список должен знать об установках: карточки решают по конфигу,
+    // показывать ли «установлена» / «ПЕРЕУСТАНОВИТЬ».
+    await syncConfig();
     // Описания подгружаем отдельно и без ожидания: чтение архива —
     // по HTTP Range с кэшем, список показывать не надо дольше.
     loadDescriptions();
@@ -666,8 +692,11 @@ function confirmDeleteModpack(mp, rec) {
     deletingId = mp.id;
     renderModpacks();
     try {
-      await invoke("remove_modpack", { modpackId: mp.id });
+      await invoke("remove_modpack", { modpack: mp });
       config.installed = (config.installed || []).filter((r) => r.id !== mp.id);
+      // Папки больше нет — правим локальное зеркало, чтобы карточка сразу
+      // показала «УСТАНОВИТЬ» (бэкенд подтвердит при следующем обновлении).
+      mp.instance_exists = false;
       setStatus(`Сборка «${mp.name}» удалена с диска`, "ok");
       logLine(`Удалена сборка: ${mp.name} (папка ${rec.instance_name})`);
     } catch (err) {
@@ -782,7 +811,7 @@ function setupEventListeners() {
   });
 
   // Отдельный поток событий для установки через карточки.
-  listen("install-status", (event) => {
+  listen("install-status", async (event) => {
     const p = event.payload || {};
     const stage = p.stage || "";
     const msg = p.message || "";
@@ -790,13 +819,19 @@ function setupEventListeners() {
     if (msg) logLine(`[install] ${msg}`);
 
     if (stage === "done") {
+      // installingId надёжнее packId: тот ищет запись в конфиге, которого
+      // в этой сессии ещё нет (бэкенд пишет его сам, но фронтенд не читал).
+      const doneId = installingId || packId;
       installingId = null;
       setSideTask("Ожидание");
       setStatus("Сборка установлена. Фон обновлён, файлы проверены.", "ok");
       logLine("Установка завершена (файлы SHA1-верифицированы).");
+      // Бэкенд уже записал сборку как установленную — подтягиваем конфиг,
+      // иначе карточка останется с кнопкой «УСТАНОВИТЬ» до перезапуска.
+      await syncConfig();
       // Фон мог появиться только что — сбрасываем кэш и перезагружаем фон.
-      if (packId) bgCache.delete(packId);
-      if (selectedModpack && (!packId || selectedModpack.id === packId)) {
+      if (doneId) bgCache.delete(doneId);
+      if (selectedModpack && (!doneId || selectedModpack.id === doneId)) {
         setBackgroundForModpack(selectedModpack);
       }
       renderModpacks();
@@ -804,6 +839,9 @@ function setupEventListeners() {
       installingId = null;
       setSideTask("Ошибка");
       setStatus(`Ошибка установки: ${msg}`, "error");
+      // Запись в конфиг бэкенд делает до установки — обновляем зеркало,
+      // чтобы карточка показывала «ПЕРЕУСТАНОВИТЬ», а не «УСТАНОВИТЬ».
+      await syncConfig();
       renderModpacks();
     } else {
       // preparing / downloading / installing / verifying

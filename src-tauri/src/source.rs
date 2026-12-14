@@ -15,6 +15,11 @@ pub struct RemoteModpack {
     pub size: Option<u64>,
     #[serde(default)]
     pub modified: Option<String>,
+    /// Папка инстанса есть на диске. Запись в конфиге могла не сохраниться
+    /// (старая версия, потерянный конфиг) — такое тоже показываем установленным.
+    /// Заполняется бэкендом в list_remote_modpacks, при invoke всегда false.
+    #[serde(default)]
+    pub instance_exists: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +138,7 @@ fn parse_manifest(body: &str, base_url: &str) -> Result<Vec<RemoteModpack>> {
             file_name,
             size: entry.size,
             modified: entry.modified,
+            instance_exists: false,
         };
         if let Some(ver) = entry.version.filter(|v| !v.trim().is_empty()) {
             if !remote.name.contains(&ver) {
@@ -182,6 +188,7 @@ async fn fetch_http_directory(url: &str) -> Result<Vec<RemoteModpack>> {
             file_name,
             size: None,
             modified: None,
+            instance_exists: false,
         });
     }
 
@@ -230,6 +237,7 @@ async fn fetch_local_directory(path: &Path) -> Result<Vec<RemoteModpack>> {
             file_name,
             size,
             modified,
+            instance_exists: false,
         });
     }
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -273,7 +281,7 @@ async fn fetch_google_drive_folder(source: &str) -> Result<Vec<RemoteModpack>> {
         let download_url = drive_direct_url(&file_id);
         let name = prettify_name(&file_name);
         let id = stable_id(&file_name, &download_url);
-        list.push(RemoteModpack { id, name, download_url, file_name, size: None, modified: None });
+        list.push(RemoteModpack { id, name, download_url, file_name, size: None, modified: None, instance_exists: false });
     }
 
     if list.is_empty() {
@@ -300,7 +308,7 @@ async fn fetch_google_drive_folder(source: &str) -> Result<Vec<RemoteModpack>> {
             let download_url = drive_direct_url(&file_id);
             let name = prettify_name(&file_name);
             let id = stable_id(&file_name, &download_url);
-            list.push(RemoteModpack { id, name, download_url, file_name, size: None, modified: None });
+            list.push(RemoteModpack { id, name, download_url, file_name, size: None, modified: None, instance_exists: false });
         }
     }
 
